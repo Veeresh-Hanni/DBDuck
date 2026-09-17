@@ -1,16 +1,23 @@
 from __future__ import annotations
 
+import sqlalchemy as sa
 from sqlalchemy.dialects import mssql, mysql, postgresql, sqlite
 from sqlalchemy.schema import CreateTable
-
-import sqlalchemy as sa
 
 from DBDuck.alembic_support import (
     apply_sqlalchemy_migration_compat,
     build_metadata_from_models,
     migration_context_options,
 )
-from DBDuck.models import Column, DateTimeField, ForeignKey, Integer, String, TextField, UModel
+from DBDuck.models import (
+    Column,
+    DateTimeField,
+    ForeignKey,
+    Integer,
+    String,
+    TextField,
+    UModel,
+)
 from examples.full_stack_dbduck_app.models import ALL_MODELS as SHOWCASE_MODELS
 
 
@@ -43,7 +50,7 @@ def test_alembic_metadata_compiles_for_all_supported_sql_dialects() -> None:
         "mssql": mssql.dialect(),
     }
 
-    for _name, dialect in dialects.items():
+    for dialect in dialects.values():
         for table_name in ("alembic_customers", "alembic_orders"):
             ddl = str(CreateTable(metadata.tables[table_name]).compile(dialect=dialect))
             assert "CREATE TABLE" in ddl

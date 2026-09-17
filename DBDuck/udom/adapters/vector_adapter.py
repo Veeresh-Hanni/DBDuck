@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 from uuid import uuid4
 
 from ...core.exceptions import ConnectionError, QueryError
@@ -32,9 +33,10 @@ class VectorAdapter(BaseAdapter):
             return self._client
 
         try:
+            from urllib.parse import urlparse
+
             from qdrant_client import QdrantClient
             from qdrant_client.http import models as rest
-            from urllib.parse import urlparse
         except Exception as exc:
             raise ConnectionError(
                 "qdrant-client is required for Qdrant support"

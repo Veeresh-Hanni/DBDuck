@@ -5,7 +5,7 @@ Demonstrates the fluent Query Builder API with SQLite database.
 No external dependencies required - uses in-memory SQLite.
 """
 
-from DBDuck import UDOM, QueryBuilder
+from DBDuck import UDOM
 
 # Create in-memory SQLite database
 db = UDOM(url="sqlite:///:memory:")

@@ -9,13 +9,13 @@ from fastapi.responses import JSONResponse
 
 from DBDuck.core.exceptions import ConnectionError, QueryError, TransactionError
 
+from .api import router as api_router
 from .core.config import (
     get_int_env,
     get_jwt_secret,
     get_payment_gateway_key_id,
     get_payment_gateway_key_secret,
 )
-from .api import router as api_router
 from .db import bind_models, bootstrap_schema, build_db, seed_demo_data
 from .web import router as web_router
 

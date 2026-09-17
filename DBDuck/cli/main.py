@@ -13,7 +13,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from colorama import Fore, Style, init as colorama_init
+from colorama import Fore, Style
+from colorama import init as colorama_init
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -106,48 +107,7 @@ def _ensure_project_migration_workspace(project_dir: Path) -> Path:
 
     _write_text_if_missing(
         target_dir / "alembic.ini",
-        "\n".join(
-            [
-                "[alembic]",
-                "script_location = migrations/sql",
-                "prepend_sys_path = .",
-                "version_locations = migrations/sql/versions",
-                "sqlalchemy.url = sqlite:///test.db",
-                "",
-                "[loggers]",
-                "keys = root,sqlalchemy,alembic",
-                "",
-                "[handlers]",
-                "keys = console",
-                "",
-                "[formatters]",
-                "keys = generic",
-                "",
-                "[logger_root]",
-                "level = WARN",
-                "handlers = console",
-                "",
-                "[logger_sqlalchemy]",
-                "level = WARN",
-                "handlers =",
-                "qualname = sqlalchemy.engine",
-                "",
-                "[logger_alembic]",
-                "level = INFO",
-                "handlers =",
-                "qualname = alembic",
-                "",
-                "[handler_console]",
-                "class = StreamHandler",
-                "args = (sys.stderr,)",
-                "level = NOTSET",
-                "formatter = generic",
-                "",
-                "[formatter_generic]",
-                "format = %(levelname)-5.5s [%(name)s] %(message)s",
-                "",
-            ]
-        ),
+        "[alembic]\nscript_location = migrations/sql\nprepend_sys_path = .\nversion_locations = migrations/sql/versions\nsqlalchemy.url = sqlite:///test.db\n\n[loggers]\nkeys = root,sqlalchemy,alembic\n\n[handlers]\nkeys = console\n\n[formatters]\nkeys = generic\n\n[logger_root]\nlevel = WARN\nhandlers = console\n\n[logger_sqlalchemy]\nlevel = WARN\nhandlers =\nqualname = sqlalchemy.engine\n\n[logger_alembic]\nlevel = INFO\nhandlers =\nqualname = alembic\n\n[handler_console]\nclass = StreamHandler\nargs = (sys.stderr,)\nlevel = NOTSET\nformatter = generic\n\n[formatter_generic]\nformat = %(levelname)-5.5s [%(name)s] %(message)s\n",
     )
     _write_text_if_missing(versions_dir / ".gitkeep", "")
     return target_dir
@@ -470,7 +430,7 @@ def _run_shell_command(db: UDOM, db_type: str, line: str) -> Any:
 
 def _format_shell_result(command: str, result: Any) -> str:
     normalized = _normalize_shell_line(command).upper()
-    if normalized.startswith("DESCRIBE ") or normalized.startswith("SHOW SCHEMA "):
+    if normalized.startswith(("DESCRIBE ", "SHOW SCHEMA ")):
         if isinstance(result, list) and all(isinstance(item, dict) for item in result):
             table_rows = [{str(key): value for key, value in item.items()} for item in result]
             return _format_table(table_rows)

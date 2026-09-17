@@ -9,7 +9,6 @@ from DBDuck.core.exceptions import ConnectionError
 
 from ._helpers import unique_entity
 
-
 RUN = os.getenv("RUN_MONGO_INTEGRATION") == "1"
 RUN_TX = os.getenv("RUN_MONGO_TX_INTEGRATION") == "1"
 URL = os.getenv("MONGO_TEST_URL", "mongodb://localhost:27017/udom_test")
@@ -63,10 +62,9 @@ def test_mongo_transaction_rollback() -> None:
     db = UDOM(db_type="nosql", db_instance="mongodb", url=URL, db_name="udom_test")
     entity = unique_entity("integration_tx")
 
-    with pytest.raises(RuntimeError):
-        with db.transaction():
-            db.create(entity, {"type": "rollback", "ok": False})
-            raise RuntimeError("force rollback")
+    with pytest.raises(RuntimeError), db.transaction():
+        db.create(entity, {"type": "rollback", "ok": False})
+        raise RuntimeError("force rollback")
 
     rows = db.find(entity, where={"type": "rollback"}, limit=5)
     assert rows == []

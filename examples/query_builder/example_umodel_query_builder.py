@@ -7,16 +7,15 @@ Uses Django-style model definitions with Column, CharField, IntegerField, etc.
 
 from DBDuck import UDOM
 from DBDuck.models import (
+    CASCADE,
     BooleanField,
     CharField,
     Column,
+    FloatField,
     ForeignKey,
     IntegerField,
     UModel,
-    CASCADE,
-    FloatField
 )
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Define Models using Django-style Column definitions

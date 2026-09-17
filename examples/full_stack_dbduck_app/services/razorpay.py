@@ -30,14 +30,14 @@ def create_razorpay_order(
 
     payload = json.dumps(
         {
-            "amount": int(round(amount_rupees * 100)),
+            "amount": round(amount_rupees * 100),
             "currency": "INR",
             "receipt": receipt,
             "payment_capture": 1,
             "notes": notes or {},
         }
     ).encode("utf-8")
-    auth = base64.b64encode(f"{key_id}:{key_secret}".encode("utf-8")).decode("ascii")
+    auth = base64.b64encode(f"{key_id}:{key_secret}".encode()).decode("ascii")
     request = Request(
         "https://api.razorpay.com/v1/orders",
         data=payload,
@@ -66,7 +66,7 @@ def verify_razorpay_signature(
 ) -> None:
     if not is_razorpay_configured(key_id="configured", key_secret=key_secret):
         raise QueryError("Razorpay is not configured on this server")
-    payload = f"{order_id}|{payment_id}".encode("utf-8")
+    payload = f"{order_id}|{payment_id}".encode()
     digest = hmac.new(key_secret.encode("utf-8"), payload, hashlib.sha256).hexdigest()
     if not hmac.compare_digest(digest, signature):
         raise QueryError("Invalid Razorpay payment signature")

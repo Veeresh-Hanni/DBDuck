@@ -16,7 +16,7 @@ class AppConfig:
     log_level: str
 
     @staticmethod
-    def from_env() -> "AppConfig":
+    def from_env() -> AppConfig:
         db_type = os.getenv("APP_DB_TYPE", "sql").strip().lower()
         db_instance = os.getenv("APP_DB_INSTANCE", "sqlite").strip().lower()
         default_url = "sqlite:///dbduck_app.db"

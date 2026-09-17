@@ -2,10 +2,15 @@ import re
 
 from sqlalchemy import create_engine, text
 
-from .base_adapter import BaseAdapter
 from ...core.exceptions import QueryError
 from ...utils.logger import get_logger, log_internal_debug
-from .sql._legacy_sql_common import ParameterizedSQL, literal_to_uql, parameterize_condition, parse_literal_value
+from .base_adapter import BaseAdapter
+from .sql._legacy_sql_common import (
+    ParameterizedSQL,
+    literal_to_uql,
+    parameterize_condition,
+    parse_literal_value,
+)
 
 
 class SQLAdapter(BaseAdapter):
@@ -129,7 +134,7 @@ class SQLAdapter(BaseAdapter):
             table, fields = self._extract_table_and_body(uql)
             self._ensure_table(table, fields)
 
-            columns = ", ".join([self._quote(c) for c in fields.keys()])
+            columns = ", ".join([self._quote(c) for c in fields])
             placeholders = []
             params = {}
             for idx, value in enumerate(fields.values()):

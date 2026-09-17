@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+from sqlalchemy.dialects import mysql
+from sqlalchemy.schema import CreateTable
+
 from DBDuck import UDOM
+from DBDuck.alembic_support import build_metadata_from_models
 from DBDuck.models import (
     Boolean,
     Column,
@@ -13,10 +17,7 @@ from DBDuck.models import (
     String,
     UModel,
 )
-from sqlalchemy.dialects import mysql
-from sqlalchemy.schema import CreateTable
 
-from DBDuck.alembic_support import build_metadata_from_models
 
 class Order(UModel):
     class Meta:
@@ -142,6 +143,99 @@ def test_dbduck_models_foreign_key_accepts_model_instance(tmp_path) -> None:
     assert rows[0].amount == 500
     assert rows[0].customer is not None
     assert rows[0].customer.name == "Alice"
+
+
+def test_dbduck_models_relate_fetches_foreign_key_and_single_relations(tmp_path) -> None:
+    db_file = tmp_path / "dbduck_models_relate.db"
+    db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
+    Customer.bind(db)
+    Invoice.bind(db)
+    Profile.bind(db)
+
+    Customer(id=1, name="Alice").save()
+    Invoice(id=20, customer_id=1, amount=800).save()
+    Profile(id=30, customer_id=1, bio="VIP").save()
+
+    invoice = Invoice.find_one(where={"id": 20})
+    assert invoice is not None
+    customer_from_fk = invoice.related("customer_id")
+    customer_from_relation = invoice.related("customer")
+
+    assert customer_from_fk is not None
+    assert customer_from_fk.name == "Alice"
+    assert customer_from_relation is not None
+    assert customer_from_relation.name == "Alice"
+
+    alice = Customer.find_one(where={"id": 1})
+    assert alice is not None
+    profile = alice.related("profile")
+    assert profile is not None
+    assert profile.bio == "VIP"
+
+
+def test_dbduck_models_many_relate_fetches_to_many_relations(tmp_path) -> None:
+    db_file = tmp_path / "dbduck_models_many_relate.db"
+    db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
+    Customer.bind(db)
+    Invoice.bind(db)
+    Tag.bind(db)
+    InvoiceTag.bind(db)
+
+    Customer(id=1, name="Alice").save()
+    Invoice(id=100, customer_id=1, amount=250).save()
+    Invoice(id=101, customer_id=1, amount=350).save()
+    Tag(id=1, name="urgent").save()
+    Tag(id=2, name="paid").save()
+    InvoiceTag(id=1001, invoice_id=100, tag_id=1).save()
+    InvoiceTag(id=1002, invoice_id=100, tag_id=2).save()
+
+    alice = Customer.find_one(where={"id": 1})
+    assert alice is not None
+    invoices = alice.many_related("invoices")
+    assert sorted(invoice.amount for invoice in invoices) == [250, 350]
+
+    invoice = Invoice.find_one(where={"id": 100})
+    assert invoice is not None
+    tags = invoice.many_related("tags")
+    assert sorted(tag.name for tag in tags) == ["paid", "urgent"]
+
+
+def test_dbduck_models_many_related_many_to_many_uses_single_batched_query(tmp_path) -> None:
+    import re
+
+    from sqlalchemy import event
+
+    db_file = tmp_path / "dbduck_models_m2m_batched.db"
+    db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
+    Invoice.bind(db)
+    Tag.bind(db)
+    InvoiceTag.bind(db)
+
+    Invoice(id=200, customer_id=1, amount=999).save()
+    for tag_id, name in ((10, "a"), (11, "b"), (12, "c")):
+        Tag(id=tag_id, name=name).save()
+    for link_id, tag_id in ((2001, 10), (2002, 11), (2003, 12)):
+        InvoiceTag(id=link_id, invoice_id=200, tag_id=tag_id).save()
+
+    invoice = Invoice.find_one(where={"id": 200})
+    assert invoice is not None
+
+    engine = db.adapter.engine
+    tag_selects: list[str] = []
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        if re.search(r'from\s+["`\[]?tags\b', statement, re.IGNORECASE):
+            tag_selects.append(statement)
+
+    event.listen(engine, "before_cursor_execute", _record)
+    try:
+        tags = invoice.many_related("tags")
+    finally:
+        event.remove(engine, "before_cursor_execute", _record)
+
+    assert sorted(tag.name for tag in tags) == ["a", "b", "c"]
+    # Three tags resolved through one batched IN query instead of one per id (N+1 -> 1).
+    assert len(tag_selects) == 1
 
 
 def test_dbduck_models_relations_one_to_one_one_to_many_many_to_many(tmp_path) -> None:

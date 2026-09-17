@@ -10,7 +10,6 @@ from DBDuck.cli.main import app
 
 from ._helpers import env_value, require_env_flag, unique_entity
 
-
 SQL_MIGRATION_CASES = [
     pytest.param(
         "sqlite",

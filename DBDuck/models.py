@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
 
 from DBDuck.core.exceptions import QueryError
 from DBDuck.udom.models.umodel import UModel as _CoreUModel
-
 
 _UNSET = object()
 CASCADE = "CASCADE"
@@ -118,7 +118,7 @@ def _resolve_python_type(type_spec: Any) -> Any:
     if isinstance(type_spec, type):
         return type_spec
     if hasattr(type_spec, "python_type"):
-        return getattr(type_spec, "python_type")
+        return type_spec.python_type
     return Any
 
 
@@ -150,7 +150,7 @@ class _ModelMeta(type):
 
         meta = namespace.get("Meta")
         if meta is not None and hasattr(meta, "db_table") and "__table__" not in namespace and "__entity__" not in namespace:
-            namespace["__table__"] = str(getattr(meta, "db_table"))
+            namespace["__table__"] = str(meta.db_table)
 
         cls = super().__new__(mcls, name, bases, namespace)
         cls.objects = Manager(cls)
@@ -160,7 +160,7 @@ class _ModelMeta(type):
 class Manager:
     """Small Django-style manager facade over the bound UModel class."""
 
-    def __init__(self, model_cls: type["UModel"]) -> None:
+    def __init__(self, model_cls: type[UModel]) -> None:
         self.model_cls = model_cls
 
     def all(self):
@@ -183,7 +183,7 @@ class Manager:
     def count(self, **kwargs: Any) -> int:
         return self.model_cls.count(where=kwargs or None)
 
-    def bulk_create(self, objs: list["UModel | dict[str, Any]"]):
+    def bulk_create(self, objs: list[UModel | dict[str, Any]]):
         return self.model_cls.bulk_create(objs)
 
     def get_or_create(self, defaults: dict[str, Any] | None = None, **lookup: Any):
@@ -253,7 +253,7 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
                         return self.update(data=self.to_dict(), where={pk_field: pk_value}, db=resolved)
         return super().save(db=resolved)
 
-    def refresh_from_db(self, db=None) -> "UModel":
+    def refresh_from_db(self, db=None) -> UModel:
         pk_field = self.__class__.pk_field()
         if not pk_field or not hasattr(self, pk_field):
             raise QueryError("refresh_from_db requires a primary key field")
@@ -264,6 +264,82 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
         for key, value in fresh.to_dict(include_none=True).items():
             setattr(self, key, value)
         return self
+
+    def related(self, relation: str | ForeignKey | ManyToOne | OneToOne, db=None) -> Any:
+        """Fetch one related model through a ForeignKey, ManyToOne, or OneToOne relation."""
+        resolved = self._resolve_instance_db(db)
+        descriptor = self._resolve_relation_descriptor(relation)
+
+        if isinstance(descriptor, ForeignKey):
+            if not descriptor.name or not hasattr(self, descriptor.name):
+                return None
+            local_value = getattr(self, descriptor.name)
+            if local_value is None:
+                return None
+            target_cls = descriptor.to
+            return target_cls.find_one(where={descriptor.to_field: local_value}, db=resolved)
+
+        if isinstance(descriptor, ManyToOne):
+            if not hasattr(self, descriptor.fk_field):
+                return None
+            local_value = getattr(self, descriptor.fk_field)
+            if local_value is None:
+                return None
+            target_cls = _resolve_model_ref(descriptor.to_ref)
+            return target_cls.find_one(where={descriptor.to_field: local_value}, db=resolved)
+
+        if isinstance(descriptor, OneToOne):
+            if not hasattr(self, descriptor.local_key):
+                return None
+            local_value = getattr(self, descriptor.local_key)
+            if local_value is None:
+                return None
+            target_cls = _resolve_model_ref(descriptor.to_ref)
+            return target_cls.find_one(where={descriptor.foreign_key: local_value}, db=resolved)
+
+        raise QueryError("related supports ForeignKey, ManyToOne, and OneToOne relations")
+
+    def many_related(self, relation: str | OneToMany | ManyToMany, db=None) -> list[Any]:
+        """Fetch many related models through a OneToMany or ManyToMany relation."""
+        resolved = self._resolve_instance_db(db)
+        descriptor = self._resolve_relation_descriptor(relation)
+
+        if isinstance(descriptor, OneToMany):
+            if not hasattr(self, descriptor.local_key):
+                return []
+            local_value = getattr(self, descriptor.local_key)
+            if local_value is None:
+                return []
+            target_cls = _resolve_model_ref(descriptor.to_ref)
+            return target_cls.find(where={descriptor.foreign_key: local_value}, order_by=descriptor.order_by, db=resolved)
+
+        if isinstance(descriptor, ManyToMany):
+            if not hasattr(self, descriptor.local_key):
+                return []
+            local_value = getattr(self, descriptor.local_key)
+            if local_value is None:
+                return []
+            through_cls = _resolve_model_ref(descriptor.through_ref)
+            links = through_cls.find(where={descriptor.from_key: local_value}, db=resolved)
+            target_ids = [getattr(link, descriptor.to_key) for link in links if hasattr(link, descriptor.to_key)]
+            target_cls = _resolve_model_ref(descriptor.to_ref)
+            return _fetch_many_by_ids(target_cls, descriptor.to_field, target_ids, db=resolved)
+
+        raise QueryError("many_related supports OneToMany and ManyToMany relations")
+
+    @classmethod
+    def _resolve_relation_descriptor(cls, relation: str | _Relation | ForeignKey):
+        if isinstance(relation, (ForeignKey, _Relation)):
+            return relation
+        relation_name = str(relation).strip()
+        if not relation_name:
+            raise QueryError("relation must be a non-empty relation name")
+        if relation_name in cls.__columns__ and isinstance(cls.__columns__[relation_name], ForeignKey):
+            return cls.__columns__[relation_name]
+        descriptor = getattr(cls, relation_name, None)
+        if isinstance(descriptor, (ForeignKey, _Relation)):
+            return descriptor
+        raise QueryError(f"{relation_name!r} is not a relation on {cls.__name__}")
 
 
 class ForeignKey(Column):
@@ -334,6 +410,25 @@ def _resolve_model_ref(model_ref: Any) -> type[UModel]:
         if isinstance(resolved, type) and issubclass(resolved, UModel):
             return resolved
     raise TypeError("Relation target must be a UModel class or callable returning one")
+
+
+def _fetch_many_by_ids(target_cls: type[UModel], to_field: str, ids: list[Any], *, db=None) -> list[Any]:
+    """Fetch many target rows for a list of key values in a single IN query.
+
+    Dedupes ``ids`` preserving first-seen order and returns the matched objects
+    in that same order. This keeps to-many relation resolution at O(1) queries
+    instead of issuing one ``find_one()`` per id (avoids the N+1 problem).
+    """
+    ordered_ids = list(dict.fromkeys(ids))
+    if not ordered_ids:
+        return []
+    rows = target_cls.find(where={f"{to_field}__in": ordered_ids}, db=db)
+    by_key: dict[Any, Any] = {}
+    for row in rows:
+        key = getattr(row, to_field, None)
+        if key not in by_key:
+            by_key[key] = row
+    return [by_key[key] for key in ordered_ids if key in by_key]
 
 
 class _Relation:
@@ -453,53 +548,35 @@ class ManyToMany(_Relation):
 
         through_cls = _resolve_model_ref(self.through_ref)
         links = through_cls.find(where={self.from_key: local_value})
-        if not links:
-            return []
-
-        target_ids: list[Any] = []
-        for link in links:
-            if hasattr(link, self.to_key):
-                target_ids.append(getattr(link, self.to_key))
-        if not target_ids:
-            return []
-
+        target_ids = [getattr(link, self.to_key) for link in links if hasattr(link, self.to_key)]
         to_cls = _resolve_model_ref(self.to_ref)
-        results = []
-        seen = set()
-        for target_id in target_ids:
-            if target_id in seen:
-                continue
-            seen.add(target_id)
-            obj = to_cls.find_one(where={self.to_field: target_id})
-            if obj is not None:
-                results.append(obj)
-        return results
+        return _fetch_many_by_ids(to_cls, self.to_field, target_ids)
 
 
 __all__ = [
-    "UModel",
-    "Column",
-    "ForeignKey",
-    "ManyToOne",
-    "OneToOne",
-    "OneToMany",
-    "ManyToMany",
-    "String",
-    "CharField",
-    "TextField",
-    "Integer",
-    "IntegerField",
-    "Float",
-    "FloatField",
+    "CASCADE",
+    "DO_NOTHING",
+    "JSON",
+    "RESTRICT",
+    "SET_NULL",
+    "AutoField",
     "Boolean",
     "BooleanField",
-    "JSON",
-    "JSONField",
+    "CharField",
+    "Column",
     "DateTime",
     "DateTimeField",
-    "AutoField",
-    "CASCADE",
-    "SET_NULL",
-    "RESTRICT",
-    "DO_NOTHING",
+    "Float",
+    "FloatField",
+    "ForeignKey",
+    "Integer",
+    "IntegerField",
+    "JSONField",
+    "ManyToMany",
+    "ManyToOne",
+    "OneToMany",
+    "OneToOne",
+    "String",
+    "TextField",
+    "UModel",
 ]

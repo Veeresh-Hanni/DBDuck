@@ -5,7 +5,12 @@ from sqlalchemy import create_engine, text
 from ....core.exceptions import QueryError
 from ....utils.logger import get_logger, log_internal_debug
 from ..base_adapter import BaseAdapter
-from ._legacy_sql_common import ParameterizedSQL, parameterize_condition, parse_literal_value
+from ._legacy_sql_common import (
+    ParameterizedSQL,
+    parameterize_condition,
+    parse_literal_value,
+)
+
 
 class BaseSQLAdapter(BaseAdapter):
     def __init__(self, url):
@@ -58,7 +63,7 @@ class BaseSQLAdapter(BaseAdapter):
         elif cmd.startswith("CREATE"):
             table, fields = self._extract_table_and_body(uql)
             self._ensure_table(table, fields)
-            columns = ", ".join([self._quote(c) for c in fields.keys()])
+            columns = ", ".join([self._quote(c) for c in fields])
             placeholders = []
             params = {}
             for idx, value in enumerate(fields.values()):

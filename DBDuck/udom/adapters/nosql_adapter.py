@@ -1,8 +1,9 @@
 import re
 import threading
 import time
+from collections.abc import Mapping
 from contextlib import contextmanager
-from typing import Any, Mapping
+from typing import Any
 from urllib.parse import urlparse
 
 from ...core import MongoConnectionManager

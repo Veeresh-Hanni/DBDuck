@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from urllib.parse import urlparse
 
-from ..adapters.mysql_adapter import MySQLAdapter
 from ..adapters.mssql_adapter import MSSQLAdapter
+from ..adapters.mysql_adapter import MySQLAdapter
 from ..adapters.postgres_adapter import PostgresAdapter
 from ..adapters.sqlite_adapter import SQLiteAdapter
 from .exceptions import ConnectionError

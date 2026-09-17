@@ -54,7 +54,7 @@ class _FakeCollection:
                             return False
                         if op == "$lte" and not (value <= target):
                             return False
-                        if op == "$ne" and not (value != target):
+                        if op == "$ne" and value == target:
                             return False
                         if op == "$exists" and bool(key in doc) != bool(target):
                             return False
@@ -116,7 +116,7 @@ class _FakeCollection:
                         ok = False
                     if "$lte" in val and not (d.get(key) <= val["$lte"]):
                         ok = False
-                    if "$ne" in val and not (d.get(key) != val["$ne"]):
+                    if "$ne" in val and d.get(key) == val["$ne"]:
                         ok = False
                 else:
                     if d.get(key) != val:

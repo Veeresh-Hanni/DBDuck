@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from .exceptions import QueryError
 
@@ -70,7 +71,7 @@ class BaseAdapter(ABC):
 
     def close(self) -> None:
         """Optional cleanup hook for adapter resources."""
-        return None
+        return
 
     def ensure_indexes(self, entity: str, indexes: list[Mapping[str, Any]]) -> Any:
         """Optional index creation hook."""

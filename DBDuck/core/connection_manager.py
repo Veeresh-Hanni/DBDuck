@@ -10,9 +10,10 @@ from urllib.parse import urlparse
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import scoped_session, sessionmaker
+from typing_extensions import Self
 
-from .exceptions import ConnectionError
 from ..utils.logger import get_logger, log_event
+from .exceptions import ConnectionError
 
 
 @dataclass(frozen=True)
@@ -29,10 +30,10 @@ class ParsedDatabaseURL:
 class ConnectionManager:
     """Lazily creates and reuses engines/sessions per URL."""
 
-    _instance: "ConnectionManager | None" = None
+    _instance: ConnectionManager | None = None
     _instance_lock = threading.Lock()
 
-    def __new__(cls) -> "ConnectionManager":
+    def __new__(cls) -> Self:
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:

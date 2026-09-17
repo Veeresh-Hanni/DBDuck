@@ -5,12 +5,14 @@ from __future__ import annotations
 import json
 import re
 import types
+from collections.abc import Mapping
 from datetime import date, datetime, time
-from typing import Any, Mapping, TypeVar, Union, get_args, get_origin, get_type_hints
+from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
 
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy import text
 from sqlalchemy.schema import CreateColumn
+from typing_extensions import Self
 
 from ...core import SensitiveFieldProtector
 from ...core.exceptions import QueryError
@@ -77,12 +79,12 @@ class UModel:
         return getattr(self, key)
 
     @classmethod
-    def bind(cls, db) -> type["UModel"]:
+    def bind(cls, db) -> type[UModel]:
         """Bind a UDOM instance to this model class."""
         cls._udom = db
         return cls
 
-    def using(self, db) -> "UModel":
+    def using(self, db) -> UModel:
         """Bind a UDOM instance to this model object only."""
         self._udom = db
         return self
@@ -152,7 +154,7 @@ class UModel:
 
 
     @classmethod
-    def from_dict(cls: type[TModel], payload: Mapping[str, Any], *, partial: bool = False) -> TModel:
+    def from_dict(cls, payload: Mapping[str, Any], *, partial: bool = False) -> Self:
         """Build a model instance from a mapping payload.
 
         ``partial`` is intended for projected query results, where fields not
@@ -204,7 +206,7 @@ class UModel:
         return target
 
     @classmethod
-    def query(cls: type[TModel], db=None) -> "ModelQueryBuilder[TModel]":
+    def query(cls, db=None) -> ModelQueryBuilder[Self]:
         """Return a QueryBuilder for fluent query construction on this model.
 
         The ModelQueryBuilder wraps QueryBuilder to return typed model instances.
@@ -282,13 +284,13 @@ class UModel:
 
     @classmethod
     def find(
-        cls: type[TModel],
+        cls,
         where: Mapping[str, Any] | str | None = None,
         *,
         order_by: str | None = None,
         limit: int | None = None,
         db=None,
-    ) -> list[TModel]:
+    ) -> list[Self]:
         """Query model records and return typed model objects."""
         resolved = cls._resolve_db(db)
         rows = resolved.find(cls.get_name(), where=where, order_by=order_by, limit=limit)
@@ -300,12 +302,12 @@ class UModel:
 
     @classmethod
     def find_one(
-        cls: type[TModel],
+        cls,
         where: Mapping[str, Any] | str | None = None,
         *,
         order_by: str | None = None,
         db=None,
-    ) -> TModel | None:
+    ) -> Self | None:
         """Query first matching model record."""
         results = cls.find(where=where, order_by=order_by, limit=1, db=db)
         return results[0] if results else None
@@ -317,7 +319,7 @@ class UModel:
 
     @classmethod
     def aggregate(
-        cls: type[TModel],
+        cls,
         *,
         group_by: str | list[str] | tuple[str, ...] | None = None,
         metrics: Mapping[str, Any] | None = None,
@@ -347,7 +349,7 @@ class UModel:
 
     @classmethod
     def find_page(
-        cls: type[TModel],
+        cls,
         *,
         page: int = 1,
         page_size: int = 20,
@@ -367,7 +369,7 @@ class UModel:
         return page_data
 
     @classmethod
-    def bulk_create(cls, rows: list["UModel | Mapping[str, Any]"], db=None):
+    def bulk_create(cls, rows: list[UModel | Mapping[str, Any]], db=None):
         """Bulk insert model objects or payload dictionaries."""
         resolved = cls._resolve_db(db)
         payloads: list[dict[str, Any]] = []
@@ -824,6 +826,7 @@ class UModel:
 
 from typing import Generic
 
+
 class ModelQueryBuilder(Generic[TModel]):
     """QueryBuilder wrapper that returns typed UModel instances.
 
@@ -844,92 +847,92 @@ class ModelQueryBuilder(Generic[TModel]):
             return getattr(self._model_cls, name)
         raise AttributeError(name)
 
-    def where(self, conditions: Mapping[str, Any] | str | None = None, **kwargs: Any) -> "ModelQueryBuilder[TModel]":
+    def where(self, conditions: Mapping[str, Any] | str | None = None, **kwargs: Any) -> ModelQueryBuilder[TModel]:
         """Add WHERE conditions."""
         self._builder.where(conditions, **kwargs)
         return self
 
-    def where_or(self, *condition_groups: Mapping[str, Any]) -> "ModelQueryBuilder[TModel]":
+    def where_or(self, *condition_groups: Mapping[str, Any]) -> ModelQueryBuilder[TModel]:
         """Add OR conditions."""
         self._builder.where_or(*condition_groups)
         return self
 
-    def where_in(self, field: str, values: list[Any]) -> "ModelQueryBuilder[TModel]":
+    def where_in(self, field: str, values: list[Any]) -> ModelQueryBuilder[TModel]:
         """Add IN condition."""
         self._builder.where_in(field, values)
         return self
 
-    def where_not(self, field: Any = None, value: Any = None, **kwargs: Any) -> "ModelQueryBuilder[TModel]":
+    def where_not(self, field: Any = None, value: Any = None, **kwargs: Any) -> ModelQueryBuilder[TModel]:
         """Add NOT conditions."""
         self._builder.where_not(field, value, **kwargs)
         return self
 
-    def where_gt(self, field: Any = None, value: Any = None, **kwargs: Any) -> "ModelQueryBuilder[TModel]":
+    def where_gt(self, field: Any = None, value: Any = None, **kwargs: Any) -> ModelQueryBuilder[TModel]:
         """Add greater-than conditions."""
         self._builder.where_gt(field, value, **kwargs)
         return self
 
-    def where_gte(self, field: Any = None, value: Any = None, **kwargs: Any) -> "ModelQueryBuilder[TModel]":
+    def where_gte(self, field: Any = None, value: Any = None, **kwargs: Any) -> ModelQueryBuilder[TModel]:
         """Add greater-than-or-equal conditions."""
         self._builder.where_gte(field, value, **kwargs)
         return self
 
-    def where_lt(self, field: Any = None, value: Any = None, **kwargs: Any) -> "ModelQueryBuilder[TModel]":
+    def where_lt(self, field: Any = None, value: Any = None, **kwargs: Any) -> ModelQueryBuilder[TModel]:
         """Add less-than conditions."""
         self._builder.where_lt(field, value, **kwargs)
         return self
 
-    def where_lte(self, field: Any = None, value: Any = None, **kwargs: Any) -> "ModelQueryBuilder[TModel]":
+    def where_lte(self, field: Any = None, value: Any = None, **kwargs: Any) -> ModelQueryBuilder[TModel]:
         """Add less-than-or-equal conditions."""
         self._builder.where_lte(field, value, **kwargs)
         return self
 
-    def where_like(self, field: Any = None, value: Any = None, **kwargs: Any) -> "ModelQueryBuilder[TModel]":
+    def where_like(self, field: Any = None, value: Any = None, **kwargs: Any) -> ModelQueryBuilder[TModel]:
         """Add LIKE conditions."""
         self._builder.where_like(field, value, **kwargs)
         return self
 
-    def where_null(self, *fields: str) -> "ModelQueryBuilder[TModel]":
+    def where_null(self, *fields: str) -> ModelQueryBuilder[TModel]:
         """Add IS NULL conditions."""
         self._builder.where_null(*fields)
         return self
 
-    def where_not_null(self, *fields: str) -> "ModelQueryBuilder[TModel]":
+    def where_not_null(self, *fields: str) -> ModelQueryBuilder[TModel]:
         """Add IS NOT NULL conditions."""
         self._builder.where_not_null(*fields)
         return self
 
-    def select(self, *fields: str) -> "ModelQueryBuilder[TModel]":
+    def select(self, *fields: str) -> ModelQueryBuilder[TModel]:
         """Specify fields to return."""
         self._builder.select(*fields)
         return self
 
-    def order(self, field: str, direction: str = "ASC") -> "ModelQueryBuilder[TModel]":
+    def order(self, field: str, direction: str = "ASC") -> ModelQueryBuilder[TModel]:
         """Set ORDER BY."""
         self._builder.order(field, direction)
         return self
 
-    def order_by(self, order_expr: str) -> "ModelQueryBuilder[TModel]":
+    def order_by(self, order_expr: str) -> ModelQueryBuilder[TModel]:
         """Set ORDER BY with raw expression."""
         self._builder.order_by(order_expr)
         return self
 
-    def limit(self, count: int) -> "ModelQueryBuilder[TModel]":
+    def limit(self, count: int) -> ModelQueryBuilder[TModel]:
         """Set result limit."""
         self._builder.limit(count)
         return self
 
-    def offset(self, count: int) -> "ModelQueryBuilder[TModel]":
+    def offset(self, count: int) -> ModelQueryBuilder[TModel]:
         """Set result offset."""
         self._builder.offset(count)
         return self
 
-    def page(self, page_num: int, page_size: int = 20) -> "ModelQueryBuilder[TModel]":
+    def page(self, page_num: int, page_size: int = 20) -> ModelQueryBuilder[TModel]:
         """Set pagination."""
         self._builder.page(page_num, page_size)
         return self
 
-    def group_by(self, *fields: str) -> "ModelQueryBuilder[TModel]":
+    def group_by(self, *fields: str) -> ModelQueryBuilder[TModel]:
         """Set GROUP BY fields."""
         self._builder.group_by(*fields)
         return self
@@ -940,7 +943,7 @@ class ModelQueryBuilder(Generic[TModel]):
         *,
         on: Mapping[str, str] | tuple[str, str] | list[str],
         join_type: str = "inner",
-    ) -> "ModelQueryBuilder[TModel]":
+    ) -> ModelQueryBuilder[TModel]:
         """Add a SQL join clause."""
         self._builder.join(entity, on=on, join_type=join_type)
         return self
@@ -950,17 +953,17 @@ class ModelQueryBuilder(Generic[TModel]):
         entity: str,
         *,
         on: Mapping[str, str] | tuple[str, str] | list[str],
-    ) -> "ModelQueryBuilder[TModel]":
+    ) -> ModelQueryBuilder[TModel]:
         """Add a SQL LEFT JOIN clause."""
         self._builder.left_join(entity, on=on)
         return self
 
-    def having(self, conditions: Mapping[str, Any] | str) -> "ModelQueryBuilder[TModel]":
+    def having(self, conditions: Mapping[str, Any] | str) -> ModelQueryBuilder[TModel]:
         """Set HAVING conditions."""
         self._builder.having(conditions)
         return self
 
-    def metrics(self, **kwargs: Any) -> "ModelQueryBuilder[TModel]":
+    def metrics(self, **kwargs: Any) -> ModelQueryBuilder[TModel]:
         """Set aggregation metrics."""
         self._builder.metrics(**kwargs)
         return self
@@ -1018,7 +1021,7 @@ class ModelQueryBuilder(Generic[TModel]):
         ]
         return result
 
-    def clone(self) -> "ModelQueryBuilder[TModel]":
+    def clone(self) -> ModelQueryBuilder[TModel]:
         """Create a copy of this builder."""
         new_builder = ModelQueryBuilder(self._model_cls, self._udom)
         new_builder._builder = self._builder.clone()
@@ -1030,5 +1033,5 @@ class ModelQueryBuilder(Generic[TModel]):
 
     def __repr__(self) -> str:
         """Return string representation."""
-        return f"ModelQueryBuilder({self._model_cls.__name__}, {repr(self._builder)})"
+        return f"ModelQueryBuilder({self._model_cls.__name__}, {self._builder!r})"
 

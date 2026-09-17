@@ -8,12 +8,14 @@ Architecture:
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-import threading
 import re
-from typing import Any, Iterator, Mapping
+import threading
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
+from typing_extensions import Self
 
 from ..alembic_support import build_metadata_from_models
 from ..core import (
@@ -610,7 +612,7 @@ class UDOM:
         """Validate plaintext secret against a stored BCrypt hash."""
         return SensitiveFieldProtector.verify_secret(plain_value, stored_hash)
 
-    def __enter__(self) -> "UDOM":
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:

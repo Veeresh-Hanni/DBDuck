@@ -3,8 +3,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from DBDuck import UDOM
 import urllib.parse
+
+from DBDuck import UDOM
+
 db_pass = urllib.parse.quote_plus("user@123")
 # print(db_pass)
 db = UDOM(

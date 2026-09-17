@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Type
 
 from DBDuck import UDOM
 from DBDuck.models import UModel
 
 from ..core.config import get_env
-from ..models import ALL_MODELS, Customer, Order, OrderItem, OrderTag, Product, Profile, Tag
+from ..models import (
+    ALL_MODELS,
+    Customer,
+    Order,
+    OrderItem,
+    OrderTag,
+    Product,
+    Profile,
+    Tag,
+)
 from ..services.identity import normalize_email
 
 
@@ -123,7 +131,7 @@ def bootstrap_schema(db: UDOM) -> None:
     )
 
 
-def next_id(model_cls: Type[UModel]) -> int:
+def next_id(model_cls: type[UModel]) -> int:
     rows = model_cls.find(order_by="id DESC", limit=1)
     return int(rows[0].id) + 1 if rows else 1
 

@@ -2,27 +2,27 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from datetime import date, datetime, time
 from importlib import import_module
-from typing import Any, Iterable, Mapping, get_args
+from typing import Any, get_args
 
 import sqlalchemy as sa
+from sqlalchemy import JSON as SAJSON
 from sqlalchemy import Boolean as SABoolean
 from sqlalchemy import Column as SAColumn
 from sqlalchemy import DateTime as SADateTime
 from sqlalchemy import Float as SAFloat
 from sqlalchemy import ForeignKey as SAForeignKey
 from sqlalchemy import Integer as SAInteger
-from sqlalchemy import JSON as SAJSON
-from sqlalchemy import MetaData
+from sqlalchemy import MetaData, Table
 from sqlalchemy import String as SAString
-from sqlalchemy import Table
 from sqlalchemy import Text as SAText
 from sqlalchemy import text as sa_text
 
+from DBDuck.models import _UNSET as DBDuckUnset
 from DBDuck.models import Column as DBDuckColumn
 from DBDuck.models import ForeignKey as DBDuckForeignKey
-from DBDuck.models import _UNSET as DBDuckUnset
 from DBDuck.udom.models.umodel import UModel
 
 
@@ -208,7 +208,7 @@ def build_metadata_from_models(model_classes: Iterable[type[UModel]]) -> MetaDat
     metadata = MetaData()
     for model_cls in model_classes:
         column_descriptors = getattr(model_cls, "__columns__", {}) or {}
-        annotations = dict(getattr(model_cls, "get_fields", lambda: {})())
+        annotations = dict(getattr(model_cls, "get_fields", dict)())
         table_name = model_cls.get_name()
         sa_columns: list[SAColumn] = []
 

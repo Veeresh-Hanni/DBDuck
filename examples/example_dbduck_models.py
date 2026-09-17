@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import urllib
-
 from DBDuck import UDOM
 from DBDuck.models import (
+    CASCADE,
     BooleanField,
     CharField,
     Column,
@@ -14,7 +13,6 @@ from DBDuck.models import (
     OneToMany,
     OneToOne,
     UModel,
-    CASCADE
 )
 
 

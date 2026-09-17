@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from DBDuck.models import (
-    BooleanField,
     CASCADE,
+    BooleanField,
     CharField,
     Column,
     DateTimeField,

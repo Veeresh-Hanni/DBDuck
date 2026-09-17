@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from typing import Any, Mapping
+from typing import Any
+
+from typing_extensions import Self
 
 from ..core.exceptions import QueryError
 from ..utils.logger import get_logger
@@ -15,10 +18,10 @@ from .udom import UDOM
 class _AsyncTransactionContext:
     """Async context manager that delegates transaction control to AsyncUDOM."""
 
-    def __init__(self, db: "AsyncUDOM") -> None:
+    def __init__(self, db: AsyncUDOM) -> None:
         self._db = db
 
-    async def __aenter__(self) -> "AsyncUDOM":
+    async def __aenter__(self) -> AsyncUDOM:
         await self._db.begin()
         return self._db
 
@@ -294,7 +297,7 @@ class AsyncUDOM:
             raise QueryError("Current adapter does not support delete_vector")
         return await self._call(adapter_method, entity, id)
 
-    async def __aenter__(self) -> "AsyncUDOM":
+    async def __aenter__(self) -> Self:
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:

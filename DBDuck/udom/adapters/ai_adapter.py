@@ -1,4 +1,5 @@
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from ...core.exceptions import QueryError
 from .base_adapter import BaseAdapter

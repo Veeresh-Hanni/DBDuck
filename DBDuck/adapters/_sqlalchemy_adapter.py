@@ -4,10 +4,19 @@ from __future__ import annotations
 
 import builtins
 import re
-from typing import Any, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
-from sqlalchemy import MetaData, Table, and_, bindparam, delete as sa_delete, func, insert, inspect as sa_inspect, select, text, update as sa_update
-from sqlalchemy.exc import DisconnectionError, InterfaceError, OperationalError, SQLAlchemyError
+from sqlalchemy import MetaData, Table, and_, bindparam, func, insert, select, text
+from sqlalchemy import delete as sa_delete
+from sqlalchemy import inspect as sa_inspect
+from sqlalchemy import update as sa_update
+from sqlalchemy.exc import (
+    DisconnectionError,
+    InterfaceError,
+    OperationalError,
+    SQLAlchemyError,
+)
 
 from ..core.base_adapter import BaseAdapter
 from ..core.connection_manager import ConnectionManager
@@ -397,12 +406,12 @@ class SQLAlchemyAdapter(BaseAdapter):
             try:
                 rows = result.mappings().all()
                 return [dict(row) for row in rows]
-            except Exception as fetch_exc:
+            except Exception:
                 # Some DBAPI drivers (notably pyodbc/MSSQL) can misreport row-returning
                 # state for control-flow DDL/IF batches. Fall back for non-read statements.
                 text_query = query.lstrip().lower()
-                if text_query.startswith("select") or text_query.startswith("with"):
-                    raise fetch_exc
+                if text_query.startswith(("select", "with")):
+                    raise
                 return {"rows_affected": int(result.rowcount or 0)}
         return {"rows_affected": int(result.rowcount or 0)}
 

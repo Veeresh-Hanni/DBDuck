@@ -1,5 +1,18 @@
 ﻿# Changelog
 
+## v0.5.0 - 2026-08-31
+
+### Added
+- **Model relation accessors** on the Django-style `UModel`:
+  - `related(relation)` fetches a single related record through a `ForeignKey`, `ManyToOne`, or `OneToOne` relation.
+  - `many_related(relation)` fetches many related records through a `OneToMany` or `ManyToMany` relation.
+  - Relations resolve by relation name (`invoice.related("customer")`), by foreign-key column (`invoice.related("customer_id")`), or by passing the descriptor itself.
+
+### Changed
+- **Many-to-many resolution now uses a single batched query.** `many_related()` and the `ManyToMany` descriptor previously issued one `find_one()` per linked id (an N+1 pattern). They now collect the ids from the through table and fetch every target with a single `IN (...)` query, preserving de-duplication and first-seen order.
+
+**Full Changelog**: https://github.com/Veeresh-Hanni/DBDuck/compare/v0.4.5...v0.5.0
+
 ## v0.4.1 - 2026-07-03
 
 ### Fixed

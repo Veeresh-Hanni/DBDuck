@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 import os
+import urllib
 from contextlib import asynccontextmanager
 from typing import Any
 
+import uvicorn
+from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from starlette.responses import JSONResponse
-import urllib
-import uvicorn
-from dotenv import load_dotenv
+
 load_dotenv()
 from DBDuck import UDOM
 from DBDuck.core.exceptions import DatabaseError

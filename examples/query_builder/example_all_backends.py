@@ -171,7 +171,7 @@ def run_qdrant_examples():
     
     # Search similar vectors
     similar = db.table("products").search_similar([0.1, 0.2, 0.3], top_k=2)
-    print(f"Similar to [0.1, 0.2, 0.3]:")
+    print("Similar to [0.1, 0.2, 0.3]:")
     for item in similar:
         print(f"  - {item['metadata'].get('name')} (score: {item['score']:.3f})")
     

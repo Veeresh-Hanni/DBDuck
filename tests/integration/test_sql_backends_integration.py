@@ -9,7 +9,6 @@ from DBDuck.core.exceptions import ConnectionError
 
 from ._helpers import env_value, require_env_flag, unique_entity
 
-
 SQL_CASES = [
     pytest.param(
         "mysql",
@@ -102,10 +101,9 @@ def test_sql_backend_transaction_rollback(db_instance: str, _flag: str, url_fact
     db = UDOM(db_type="sql", db_instance=db_instance, url=url)
     entity = unique_entity(f"rb_{db_instance}")
 
-    with pytest.raises(RuntimeError):
-        with db.transaction():
-            db.create(entity, {"id": 1, "name": "rollback_me", "paid": False})
-            raise RuntimeError("force rollback")
+    with pytest.raises(RuntimeError), db.transaction():
+        db.create(entity, {"id": 1, "name": "rollback_me", "paid": False})
+        raise RuntimeError("force rollback")
 
     assert db.count(entity, where={"id": 1}) == 0
 

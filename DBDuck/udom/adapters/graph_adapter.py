@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from ...core.exceptions import ConnectionError, QueryError
 from ...utils.logger import get_logger, log_event, log_internal_debug

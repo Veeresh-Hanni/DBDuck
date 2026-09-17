@@ -24,14 +24,13 @@ import pytest
 
 from DBDuck import UDOM
 from DBDuck.models import (
-    UModel,
-    Column,
-    CharField,
-    IntegerField,
-    BooleanField,
     AutoField,
+    BooleanField,
+    CharField,
+    Column,
+    IntegerField,
+    UModel,
 )
-
 
 # ---------------------------------------------------------------------------
 # Test model
@@ -82,7 +81,7 @@ class TestSensitiveFieldRoundTrip:
             "to_dict() before hashing in save()"
         )
         assert raw_password != "plaintext123", "password was stored in plaintext, not hashed"
-        assert raw_password.startswith("$2b$") or raw_password.startswith("$2a$"), (
+        assert raw_password.startswith(("$2b$", "$2a$")), (
             f"expected a bcrypt hash, got: {raw_password!r}"
         )
 
@@ -98,7 +97,7 @@ class TestSensitiveFieldRoundTrip:
         assert stored is not None
         raw_password = stored.to_dict(include_sensitive=True).get("password")
         assert raw_password not in (None, "hunter2"), "bulk_create did not hash the password"
-        assert raw_password.startswith("$2b$") or raw_password.startswith("$2a$")
+        assert raw_password.startswith(("$2b$", "$2a$"))
 
     def test_update_hashes_new_password_in_db(self, db):
         """Guard the update() path specifically -- a common place for the

@@ -42,7 +42,7 @@ class _FakeCollection:
                         ok = False
                     if "$lte" in val and not (d.get(key) <= val["$lte"]):
                         ok = False
-                    if "$ne" in val and not (d.get(key) != val["$ne"]):
+                    if "$ne" in val and d.get(key) == val["$ne"]:
                         ok = False
                 else:
                     if d.get(key) != val:

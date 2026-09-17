@@ -7,7 +7,6 @@ from fastapi.responses import HTMLResponse
 
 from .views import HOME_HTML
 
-
 router = APIRouter(tags=["web"])
 
 

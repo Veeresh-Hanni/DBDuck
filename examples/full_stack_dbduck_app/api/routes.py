@@ -9,22 +9,22 @@ from DBDuck import UDOM
 from ..schemas import (
     LoginRequest,
     OrderCreate,
+    ProductCreate,
     RazorpayCheckoutRequest,
     RazorpayCompleteRequest,
-    ProductCreate,
     SignupRequest,
 )
 from ..services import (
+    create_jwt,
     create_order,
     create_payment_gateway_order,
     create_product,
     dashboard_stats,
     is_payment_gateway_configured,
     joined_order_rows,
-    login_customer,
     list_orders,
     list_products,
-    create_jwt,
+    login_customer,
     prepare_order_items,
     require_admin,
     signup_customer,
@@ -33,7 +33,6 @@ from ..services import (
     verify_payment_gateway_signature,
 )
 from .dependencies import get_current_user, get_db, require_current_user
-
 
 router = APIRouter(prefix="/api", tags=["showcase"])
 

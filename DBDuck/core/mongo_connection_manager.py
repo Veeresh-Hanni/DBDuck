@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 import threading
-from typing import Any
 
-from .exceptions import ConnectionError
+from typing_extensions import Self
+
 from ..utils.logger import get_logger, log_event
+from .exceptions import ConnectionError
 
 
 class MongoConnectionManager:
     """Lazily creates and reuses MongoClient per URL."""
 
-    _instance: "MongoConnectionManager | None" = None
+    _instance: MongoConnectionManager | None = None
     _instance_lock = threading.Lock()
 
-    def __new__(cls) -> "MongoConnectionManager":
+    def __new__(cls) -> Self:
         if cls._instance is None:
             with cls._instance_lock:
                 if cls._instance is None:

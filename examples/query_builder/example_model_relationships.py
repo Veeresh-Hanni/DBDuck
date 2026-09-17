@@ -11,17 +11,15 @@ Uses Django-style model definitions from DBDuck.models.
 
 from DBDuck import UDOM
 from DBDuck.models import (
+    CASCADE,
     BooleanField,
     CharField,
     Column,
     ForeignKey,
     IntegerField,
-    ManyToMany,
     OneToMany,
     UModel,
-    CASCADE,
 )
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Model Definitions with Relationships

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from pdb import run
+import time
 from urllib.parse import quote_plus
 from uuid import uuid4
 
 from DBDuck import UDOM
 from DBDuck.core.exceptions import QueryError
-import time
+
 
 def test_sql_injection_on_dbduck() -> None:
     db = UDOM(db_type="sql", db_instance="mysql", url="mysql+pymysql://username:pass@localhost:3306/dbduck")

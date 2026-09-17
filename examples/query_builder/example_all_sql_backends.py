@@ -17,12 +17,9 @@ from DBDuck.models import (
     BooleanField,
     CharField,
     Column,
-    ForeignKey,
     IntegerField,
     UModel,
-    CASCADE,
 )
-
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Model Definitions (shared across all backends)

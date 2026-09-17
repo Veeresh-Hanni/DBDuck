@@ -5,7 +5,7 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/Veeresh-Hanni/DBDuck/ci.yml?branch=main)](https://github.com/Veeresh-Hanni/DBDuck/actions)
 [![License](https://img.shields.io/github/license/Veeresh-Hanni/DBDuck)](LICENSE)
 
-Current release: **0.4.4**
+Current release: **0.5.0**
 
 <p align="center">
   <img src="docs/assets/dbduck-logo.png" alt="DBDuck Logo" bg="black" />
@@ -360,6 +360,65 @@ $env:DATABASE_URL="sqlite:///app.db"
 dbduck makemigrations --module models --message "init"
 ```
 
+### Model relations
+
+Declare relations with `ForeignKey` and the `ManyToOne`, `OneToOne`, `OneToMany`, and `ManyToMany` descriptors, then resolve them from an instance with `related()` (single record) and `many_related()` (collection):
+
+```python
+from DBDuck import (
+    UDOM, UModel, Column, Integer, String,
+    ForeignKey, ManyToOne, OneToOne, OneToMany, ManyToMany,
+)
+
+class Customer(UModel):
+    class Meta:
+        db_table = "customers"
+    id = Column(Integer, primary_key=True)
+    name = Column(String, nullable=False)
+
+class Invoice(UModel):
+    class Meta:
+        db_table = "invoices"
+    id = Column(Integer, primary_key=True)
+    customer_id = ForeignKey(Customer)
+    amount = Column(Integer, nullable=False)
+    customer = ManyToOne(Customer, fk_field="customer_id")
+
+class Tag(UModel):
+    class Meta:
+        db_table = "tags"
+    id = Column(Integer, primary_key=True)
+    name = Column(String, nullable=False)
+
+class InvoiceTag(UModel):  # through table
+    class Meta:
+        db_table = "invoice_tags"
+    id = Column(Integer, primary_key=True)
+    invoice_id = Column(Integer, nullable=False)
+    tag_id = Column(Integer, nullable=False)
+
+Customer.invoices = OneToMany(Invoice, foreign_key="customer_id", local_key="id")
+Invoice.tags = ManyToMany(Tag, through=InvoiceTag, from_key="invoice_id", to_key="tag_id")
+
+invoice = Invoice.find_one(where={"id": 1})
+
+# Single related record (ForeignKey / ManyToOne / OneToOne)
+owner = invoice.related("customer")        # by relation name
+owner = invoice.related("customer_id")     # or by the foreign-key column
+
+# Many related records (OneToMany / ManyToMany)
+customer = Customer.find_one(where={"id": 1})
+invoices = customer.many_related("invoices")  # OneToMany
+tags = invoice.many_related("tags")           # ManyToMany
+```
+
+`related()` and `many_related()` accept a relation name, a foreign-key column name, or the
+descriptor itself. `OneToMany` resolves its children in a single filtered query. `ManyToMany`
+reads the through table once, then fetches every target with one batched `IN (...)` query — two
+queries total no matter how many rows link, instead of one query per link (no N+1). The same
+relations are also readable as plain attributes (`customer.invoices`, `invoice.tags`), which use
+the same resolution.
+
 ## Deployment
 
 Install the package and the backend driver extras your app uses:
@@ -418,7 +477,7 @@ For SQL production deployments:
 - Per-caller rate limiting support.
 
 ## Roadmap
-DBDuck 0.4.4 delivers the hardened SQL core, Mongo support, Neo4j graph support, Qdrant vector support, AsyncUDOM, the CLI, UModel attribute queries, friendly aggregate `having()` comparisons, `-field` descending ordering, and UModel-driven Alembic migrations.
+DBDuck 0.5.0 delivers the hardened SQL core, Mongo support, Neo4j graph support, Qdrant vector support, AsyncUDOM, the CLI, UModel attribute queries, model relations (`ForeignKey`, `ManyToOne`, `OneToOne`, `OneToMany`, `ManyToMany`) with batched, N+1-safe to-many resolution, friendly aggregate `having()` comparisons, `-field` descending ordering, and UModel-driven Alembic migrations.
 Next up: deeper vector backends, richer schema migration workflows, Redis and DynamoDB adapters, and first-class observability hooks.
 
 ## Contributing

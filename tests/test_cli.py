@@ -131,19 +131,7 @@ def test_shell_show_schema(monkeypatch, capsys, tmp_path) -> None:
 def test_makemigrations_command_passes_model_module_to_alembic(monkeypatch, tmp_path, capsys) -> None:
     models_file = tmp_path / "temp_models_make.py"
     models_file.write_text(
-        "\n".join(
-            [
-                "from DBDuck.models import UModel, Column, Integer, String",
-                "",
-                "class User(UModel):",
-                "    class Meta:",
-                "        db_table = 'users'",
-                "",
-                "    id = Column(Integer, primary_key=True)",
-                "    name = Column(String, nullable=False)",
-                "",
-            ]
-        ),
+        "from DBDuck.models import UModel, Column, Integer, String\n\nclass User(UModel):\n    class Meta:\n        db_table = 'users'\n\n    id = Column(Integer, primary_key=True)\n    name = Column(String, nullable=False)\n",
         encoding="utf-8",
     )
     monkeypatch.syspath_prepend(str(tmp_path))
@@ -173,7 +161,7 @@ def test_makemigrations_command_passes_model_module_to_alembic(monkeypatch, tmp_
         ]
     )
 
-    captured_out = capsys.readouterr()
+    capsys.readouterr()
     assert exit_code == 0
     command = recorded["command"]
     env = recorded["env"]

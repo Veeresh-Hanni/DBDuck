@@ -11,9 +11,10 @@ Example usage:
 
 from __future__ import annotations
 
-from collections import Counter
 import re
-from typing import TYPE_CHECKING, Any, Mapping
+from collections import Counter
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 from ..core.exceptions import QueryError
 
@@ -54,7 +55,7 @@ class QueryBuilder:
     Terminal methods (find, first, count, update, delete) execute the query.
     """
 
-    def __init__(self, udom: "UDOM", entity: str) -> None:
+    def __init__(self, udom: UDOM, entity: str) -> None:
         """Initialize QueryBuilder with a UDOM instance and entity name.
 
         Args:
@@ -74,7 +75,7 @@ class QueryBuilder:
         self._metrics: dict[str, Any] | None = None
         self._joins: list[dict[str, Any]] = []
 
-    def where(self, conditions: Mapping[str, Any] | str | None = None, **kwargs: Any) -> "QueryBuilder":
+    def where(self, conditions: Mapping[str, Any] | str | None = None, **kwargs: Any) -> QueryBuilder:
         """Add WHERE conditions to the query (AND logic).
 
         Args:
@@ -97,7 +98,7 @@ class QueryBuilder:
             self._where_conditions.update(kwargs)
         return self
 
-    def where_or(self, *condition_groups: Mapping[str, Any]) -> "QueryBuilder":
+    def where_or(self, *condition_groups: Mapping[str, Any]) -> QueryBuilder:
         """Add OR conditions to the query.
 
         Each argument is a group of AND conditions, groups are OR'd together.
@@ -116,7 +117,7 @@ class QueryBuilder:
                 self._or_conditions.append(_normalize_condition_mapping(group))
         return self
 
-    def where_in(self, field: str, values: list[Any]) -> "QueryBuilder":
+    def where_in(self, field: str, values: list[Any]) -> QueryBuilder:
         """Add an IN condition for a field.
 
         Args:
@@ -134,7 +135,7 @@ class QueryBuilder:
         self._where_conditions[f"{_field_name(field)}__in"] = list(values)
         return self
 
-    def where_not(self, field: Any = None, value: Any = None, **kwargs: Any) -> "QueryBuilder":
+    def where_not(self, field: Any = None, value: Any = None, **kwargs: Any) -> QueryBuilder:
         """Add NOT conditions to the query.
 
         Args:
@@ -154,14 +155,14 @@ class QueryBuilder:
         field: Any = None,
         value: Any = None,
         **kwargs: Any,
-    ) -> "QueryBuilder":
+    ) -> QueryBuilder:
         if field is not None:
             self._where_conditions[f"{_field_name(field)}__{lookup}"] = value
         for key, item in kwargs.items():
             self._where_conditions[f"{_field_name(key)}__{lookup}"] = item
         return self
 
-    def where_gt(self, field: Any = None, value: Any = None, **kwargs: Any) -> "QueryBuilder":
+    def where_gt(self, field: Any = None, value: Any = None, **kwargs: Any) -> QueryBuilder:
         """Add greater-than conditions.
 
         Args:
@@ -175,7 +176,7 @@ class QueryBuilder:
         """
         return self._add_lookup_condition("gt", field, value, **kwargs)
 
-    def where_gte(self, field: Any = None, value: Any = None, **kwargs: Any) -> "QueryBuilder":
+    def where_gte(self, field: Any = None, value: Any = None, **kwargs: Any) -> QueryBuilder:
         """Add greater-than-or-equal conditions.
 
         Args:
@@ -189,7 +190,7 @@ class QueryBuilder:
         """
         return self._add_lookup_condition("gte", field, value, **kwargs)
 
-    def where_lt(self, field: Any = None, value: Any = None, **kwargs: Any) -> "QueryBuilder":
+    def where_lt(self, field: Any = None, value: Any = None, **kwargs: Any) -> QueryBuilder:
         """Add less-than conditions.
 
         Args:
@@ -203,7 +204,7 @@ class QueryBuilder:
         """
         return self._add_lookup_condition("lt", field, value, **kwargs)
 
-    def where_lte(self, field: Any = None, value: Any = None, **kwargs: Any) -> "QueryBuilder":
+    def where_lte(self, field: Any = None, value: Any = None, **kwargs: Any) -> QueryBuilder:
         """Add less-than-or-equal conditions.
 
         Args:
@@ -217,7 +218,7 @@ class QueryBuilder:
         """
         return self._add_lookup_condition("lte", field, value, **kwargs)
 
-    def where_like(self, field: Any = None, value: Any = None, **kwargs: Any) -> "QueryBuilder":
+    def where_like(self, field: Any = None, value: Any = None, **kwargs: Any) -> QueryBuilder:
         """Add LIKE pattern conditions (SQL) or regex (NoSQL).
 
         Args:
@@ -231,7 +232,7 @@ class QueryBuilder:
         """
         return self._add_lookup_condition("like", field, value, **kwargs)
 
-    def where_null(self, *fields: str) -> "QueryBuilder":
+    def where_null(self, *fields: str) -> QueryBuilder:
         """Add IS NULL conditions for fields.
 
         Args:
@@ -247,7 +248,7 @@ class QueryBuilder:
             self._where_conditions[f"{_field_name(field)}__null"] = True
         return self
 
-    def where_not_null(self, *fields: str) -> "QueryBuilder":
+    def where_not_null(self, *fields: str) -> QueryBuilder:
         """Add IS NOT NULL conditions for fields.
 
         Args:
@@ -263,7 +264,7 @@ class QueryBuilder:
             self._where_conditions[f"{_field_name(field)}__notnull"] = True
         return self
 
-    def select(self, *fields: str) -> "QueryBuilder":
+    def select(self, *fields: str) -> QueryBuilder:
         """Specify which fields to return (projection).
 
         Args:
@@ -279,7 +280,7 @@ class QueryBuilder:
             self._select_fields = [_field_name(field) for field in fields]
         return self
 
-    def order(self, field: str, direction: str = "ASC") -> "QueryBuilder":
+    def order(self, field: str, direction: str = "ASC") -> QueryBuilder:
         """Set the ORDER BY clause.
 
         Args:
@@ -302,7 +303,7 @@ class QueryBuilder:
         self._order_by = f"{field} {direction}" if direction == "DESC" else field
         return self
 
-    def order_by(self, order_expr: str) -> "QueryBuilder":
+    def order_by(self, order_expr: str) -> QueryBuilder:
         """Set the ORDER BY clause with a raw expression.
 
         Args:
@@ -317,7 +318,7 @@ class QueryBuilder:
         self._order_by = _field_name(order_expr)
         return self
 
-    def limit(self, count: int) -> "QueryBuilder":
+    def limit(self, count: int) -> QueryBuilder:
         """Set the maximum number of results to return.
 
         Args:
@@ -334,7 +335,7 @@ class QueryBuilder:
         self._limit_value = count
         return self
 
-    def offset(self, count: int) -> "QueryBuilder":
+    def offset(self, count: int) -> QueryBuilder:
         """Set the number of records to skip.
 
         Args:
@@ -351,7 +352,7 @@ class QueryBuilder:
         self._offset_value = count
         return self
 
-    def page(self, page_num: int, page_size: int = 20) -> "QueryBuilder":
+    def page(self, page_num: int, page_size: int = 20) -> QueryBuilder:
         """Set pagination using page number and size.
 
         Args:
@@ -372,7 +373,7 @@ class QueryBuilder:
         self._limit_value = page_size
         return self
 
-    def group_by(self, *fields: str) -> "QueryBuilder":
+    def group_by(self, *fields: str) -> QueryBuilder:
         """Set GROUP BY fields for aggregation.
 
         Args:
@@ -396,7 +397,7 @@ class QueryBuilder:
         *,
         on: Mapping[str, str] | tuple[str, str] | list[str],
         join_type: str = "inner",
-    ) -> "QueryBuilder":
+    ) -> QueryBuilder:
         """Add a SQL join clause.
 
         Args:
@@ -433,11 +434,11 @@ class QueryBuilder:
         entity: str,
         *,
         on: Mapping[str, str] | tuple[str, str] | list[str],
-    ) -> "QueryBuilder":
+    ) -> QueryBuilder:
         """Add a LEFT JOIN clause."""
         return self.join(entity, on=on, join_type="left")
 
-    def having(self, conditions: Mapping[str, Any] | str) -> "QueryBuilder":
+    def having(self, conditions: Mapping[str, Any] | str) -> QueryBuilder:
         """Set HAVING conditions for aggregation.
 
         Args:
@@ -452,7 +453,7 @@ class QueryBuilder:
         self._having_conditions = _normalize_condition_mapping(conditions) if isinstance(conditions, Mapping) else conditions
         return self
 
-    def metrics(self, **kwargs: Any) -> "QueryBuilder":
+    def metrics(self, **kwargs: Any) -> QueryBuilder:
         """Set aggregation metrics.
 
         Args:
@@ -541,7 +542,6 @@ class QueryBuilder:
         table_map: dict[str, Any] = {self._entity: base_table}
         from_clause = base_table
         current_entity = self._entity
-        current_table = base_table
         for spec in self._joins:
             join_entity = adapter._validate_identifier(spec["entity"])
             join_table = adapter._get_table(join_entity)
@@ -561,7 +561,6 @@ class QueryBuilder:
             else:
                 from_clause = from_clause.join(join_table, on_clause)
             current_entity = join_entity
-            current_table = join_table
         return from_clause, table_map
 
     def _build_join_where_expression(
@@ -1226,7 +1225,7 @@ class QueryBuilder:
     # Utility methods
     # ─────────────────────────────────────────────────────────────────────────
 
-    def clone(self) -> "QueryBuilder":
+    def clone(self) -> QueryBuilder:
         """Create a copy of this QueryBuilder with the same state.
 
         Returns:
