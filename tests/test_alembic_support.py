@@ -69,6 +69,26 @@ def test_alembic_metadata_uses_backend_safe_string_lengths_and_datetime() -> Non
     assert "DATETIME" in mssql_order.upper()
 
 
+def test_auto_integer_field_compiles_to_sql_identity_columns() -> None:
+    class AutoRecord(UModel):
+        class Meta:
+            db_table = "auto_records"
+
+        id = Column(Integer, auto=True)
+        name = Column(String, nullable=False)
+
+    metadata = build_metadata_from_models([AutoRecord])
+    sqlite_ddl = str(CreateTable(metadata.tables["auto_records"]).compile(dialect=sqlite.dialect()))
+    mysql_ddl = str(CreateTable(metadata.tables["auto_records"]).compile(dialect=mysql.dialect()))
+    postgres_ddl = str(CreateTable(metadata.tables["auto_records"]).compile(dialect=postgresql.dialect()))
+    mssql_ddl = str(CreateTable(metadata.tables["auto_records"]).compile(dialect=mssql.dialect()))
+
+    assert "PRIMARY KEY" in sqlite_ddl.upper()
+    assert "AUTO_INCREMENT" in mysql_ddl.upper()
+    assert "SERIAL" in postgres_ddl.upper() or "IDENTITY" in postgres_ddl.upper()
+    assert "IDENTITY" in mssql_ddl.upper()
+
+
 def test_mysql_migration_compat_adds_default_length_for_historical_sa_string() -> None:
     original_string = sa.String
     try:

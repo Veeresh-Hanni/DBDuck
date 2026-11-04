@@ -354,17 +354,89 @@ class NoSQLAdapter(BaseAdapter):
     def _sanitize_where_mapping(self, where: Mapping[str, Any]) -> dict[str, Any]:
         if not where:
             return {}
-        sanitized: dict[str, Any] = {}
+        clauses: list[dict[str, Any]] = []
         for key, value in where.items():
-            field = str(key).strip()
+            field_or_operator = str(key).strip()
+            if field_or_operator in {"$and", "$or"}:
+                if not isinstance(value, (list, tuple)) or not value:
+                    raise QueryError(f"{field_or_operator} requires a non-empty list of condition mappings")
+                groups = []
+                for group in value:
+                    if not isinstance(group, Mapping):
+                        raise QueryError(f"{field_or_operator} entries must be condition mappings")
+                    groups.append(self._sanitize_where_mapping(group))
+                clauses.append({field_or_operator: groups})
+                continue
+
+            field, lookup = self._split_lookup(field_or_operator)
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", field):
                 raise QueryError("where mapping contains invalid field identifier")
-            if isinstance(value, Mapping):
-                raise QueryError("Mongo operator expressions are not allowed in where mappings")
-            if isinstance(value, list):
-                raise QueryError("List values are not allowed in where mappings")
-            sanitized[field] = value
-        return sanitized
+            clauses.append(self._mongo_condition(field, lookup, value))
+
+        if len(clauses) == 1:
+            return clauses[0]
+        return {"$and": clauses}
+
+    @staticmethod
+    def _split_lookup(raw_key: str) -> tuple[str, str]:
+        if "__" not in raw_key:
+            return raw_key, "eq"
+        field, lookup = raw_key.rsplit("__", 1)
+        if not field or not lookup:
+            raise QueryError("Invalid where field lookup")
+        return field, lookup.lower()
+
+    @staticmethod
+    def _validate_scalar(value: Any) -> None:
+        if isinstance(value, Mapping):
+            raise QueryError("Mongo operator expressions are not allowed in where mappings")
+        if isinstance(value, (list, tuple)):
+            raise QueryError("List values are not allowed in where mappings")
+
+    @staticmethod
+    def _like_to_regex(pattern: str) -> str:
+        """Translate SQL LIKE wildcards into a Mongo regular expression."""
+        parts: list[str] = []
+        for char in pattern:
+            if char == "%":
+                parts.append(".*")
+            elif char == "_":
+                parts.append(".")
+            else:
+                parts.append(re.escape(char))
+        return "^" + "".join(parts) + "$"
+
+    def _mongo_condition(self, field: str, lookup: str, value: Any) -> dict[str, Any]:
+        if lookup == "eq":
+            self._validate_scalar(value)
+            return {field: value}
+        if lookup == "in":
+            if not isinstance(value, (list, tuple)):
+                raise QueryError(f"Field '{field}' requires a list/tuple for __in lookup")
+            if any(isinstance(item, (Mapping, list, tuple)) for item in value):
+                raise QueryError("__in values must be scalar values")
+            return {field: {"$in": list(value)}}
+        if lookup == "null":
+            return {field: None} if value else {field: {"$ne": None, "$exists": True}}
+        if lookup == "notnull":
+            return {field: {"$ne": None, "$exists": True}} if value else {field: None}
+        if lookup == "like":
+            if not isinstance(value, str):
+                raise QueryError(f"Field '{field}' requires a string for __like lookup")
+            return {field: {"$regex": self._like_to_regex(value)}}
+
+        mongo_operators = {
+            "ne": "$ne",
+            "gt": "$gt",
+            "gte": "$gte",
+            "lt": "$lt",
+            "lte": "$lte",
+        }
+        operator = mongo_operators.get(lookup)
+        if operator is None:
+            raise QueryError(f"Unsupported lookup '__{lookup}' for field '{field}'")
+        self._validate_scalar(value)
+        return {field: {operator: value}}
 
     def _parse_order_by(self, order_by: str):
         text = order_by.strip()

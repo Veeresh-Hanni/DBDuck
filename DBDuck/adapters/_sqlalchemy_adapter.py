@@ -413,7 +413,16 @@ class SQLAlchemyAdapter(BaseAdapter):
                 if text_query.startswith(("select", "with")):
                     raise
                 return {"rows_affected": int(result.rowcount or 0)}
-        return {"rows_affected": int(result.rowcount or 0)}
+        payload = {"rows_affected": int(result.rowcount or 0)}
+        context = getattr(result, "context", None)
+        if getattr(result, "is_insert", False) and not getattr(context, "executemany", False):
+            try:
+                inserted_key = result.inserted_primary_key
+                if inserted_key:
+                    payload["inserted_id"] = inserted_key[0]
+            except (AttributeError, NotImplementedError):
+                pass
+        return payload
 
     def run_native(
         self, query: Any, params: Mapping[str, Any] | Sequence[Mapping[str, Any]] | None = None

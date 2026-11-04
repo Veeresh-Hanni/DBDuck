@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import datetime
+
 from sqlalchemy.dialects import mysql
 from sqlalchemy.schema import CreateTable
 
@@ -8,6 +10,8 @@ from DBDuck.alembic_support import build_metadata_from_models
 from DBDuck.models import (
     Boolean,
     Column,
+    DateTime,
+    DateTimeField,
     ForeignKey,
     Integer,
     ManyToMany,
@@ -75,6 +79,58 @@ class InvoiceTag(UModel):
 Customer.profile = OneToOne(Profile, foreign_key="customer_id", local_key="id")
 Customer.invoices = OneToMany(Invoice, foreign_key="customer_id", local_key="id")
 Invoice.tags = ManyToMany(Tag, through=InvoiceTag, from_key="invoice_id", to_key="tag_id")
+
+
+def test_datetime_fields_normalize_and_round_trip_as_native_datetimes(tmp_path) -> None:
+    class AuditEvent(UModel):
+        class Meta:
+            db_table = "audit_events_datetime"
+
+        id = Column(Integer, primary_key=True)
+        happened_at = Column(DateTime, nullable=False)
+        created_at = Column(DateTimeField(auto_now_add=True), nullable=False)
+        updated_at = Column(DateTimeField(auto_now=True), nullable=False)
+
+    db_file = tmp_path / "dbduck_datetime_fields.db"
+    db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
+    AuditEvent.bind(db)
+
+    event = AuditEvent(id=1, happened_at="2026-11-04T09:30:00")
+    assert isinstance(event.created_at, datetime)
+    event.save()
+    first_updated_at = event.updated_at
+
+    fetched = AuditEvent.find_one(where={"id": 1})
+    assert fetched is not None
+    assert fetched.happened_at == datetime(2026, 11, 4, 9, 30)
+    assert isinstance(fetched.created_at, datetime)
+    assert isinstance(fetched.updated_at, datetime)
+
+    fetched.update(data={}, where={"id": 1})
+    refreshed = AuditEvent.find_one(where={"id": 1})
+    assert refreshed is not None
+    assert refreshed.updated_at >= first_updated_at
+
+
+def test_integer_auto_field_generates_and_assigns_primary_keys(tmp_path) -> None:
+    class AutoRecord(UModel):
+        class Meta:
+            db_table = "auto_records"
+
+        id = Column(Integer, auto=True)
+        name = Column(String, nullable=False)
+
+    db_file = tmp_path / "dbduck_auto_fields.db"
+    db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
+    AutoRecord.bind(db)
+
+    first = AutoRecord(name="first")
+    second = AutoRecord(name="second")
+    first.save()
+    second.save()
+
+    assert (first.id, second.id) == (1, 2)
+    assert [record.name for record in AutoRecord.find(order_by="id")] == ["first", "second"]
 
 
 def test_dbduck_models_django_style_sqlite_crud(tmp_path) -> None:
@@ -200,6 +256,29 @@ def test_dbduck_models_many_relate_fetches_to_many_relations(tmp_path) -> None:
     assert sorted(tag.name for tag in tags) == ["paid", "urgent"]
 
 
+def test_udom_related_and_many_related_delegate_to_model_relations(tmp_path) -> None:
+    db_file = tmp_path / "dbduck_udom_relations.db"
+    db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
+    Customer.bind(db)
+    Invoice.bind(db)
+
+    Customer(id=1, name="Alice").save()
+    Invoice(id=150, customer_id=1, amount=500).save()
+    Invoice(id=151, customer_id=1, amount=700).save()
+
+    invoice = Invoice.find_one(where={"id": 150})
+    customer = Customer.find_one(where={"id": 1})
+    assert invoice is not None
+    assert customer is not None
+
+    owner = db.related(invoice, "customer")
+    invoices = db.many_related(customer, "invoices")
+
+    assert owner is not None
+    assert owner.name == "Alice"
+    assert sorted(item.amount for item in invoices) == [500, 700]
+
+
 def test_dbduck_models_many_related_many_to_many_uses_single_batched_query(tmp_path) -> None:
     import re
 
@@ -235,6 +314,90 @@ def test_dbduck_models_many_related_many_to_many_uses_single_batched_query(tmp_p
 
     assert sorted(tag.name for tag in tags) == ["a", "b", "c"]
     # Three tags resolved through one batched IN query instead of one per id (N+1 -> 1).
+    assert len(tag_selects) == 1
+
+
+def test_dbduck_models_query_related_loads_single_relations(tmp_path) -> None:
+    import re
+
+    from sqlalchemy import event
+
+    db_file = tmp_path / "dbduck_models_query_related.db"
+    db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
+    Customer.bind(db)
+    Invoice.bind(db)
+
+    Customer(id=1, name="Alice").save()
+    Customer(id=2, name="Bob").save()
+    Invoice(id=300, customer_id=1, amount=125).save()
+    Invoice(id=301, customer_id=2, amount=225).save()
+
+    statements: list[str] = []
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(db.adapter.engine, "before_cursor_execute", _record)
+    try:
+        invoices = Invoice.query().related("customer").find()
+        assert [invoice.customer.name for invoice in invoices] == ["Alice", "Bob"]
+    finally:
+        event.remove(db.adapter.engine, "before_cursor_execute", _record)
+
+    assert len(invoices) == 2
+    assert len(statements) == 1
+    assert re.search(r"left\s+(?:outer\s+)?join\s+.*customers", statements[0], re.IGNORECASE)
+
+
+def test_dbduck_models_query_many_related_loads_collections(tmp_path) -> None:
+    import re
+
+    from sqlalchemy import event
+
+    db_file = tmp_path / "dbduck_models_query_many_related.db"
+    db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
+    Customer.bind(db)
+    Invoice.bind(db)
+    Tag.bind(db)
+    InvoiceTag.bind(db)
+
+    Customer(id=1, name="Alice").save()
+    Customer(id=2, name="Bob").save()
+    Invoice(id=400, customer_id=1, amount=250).save()
+    Invoice(id=401, customer_id=1, amount=350).save()
+    Invoice(id=402, customer_id=2, amount=450).save()
+    Tag(id=20, name="urgent").save()
+    Tag(id=21, name="paid").save()
+    InvoiceTag(id=4001, invoice_id=400, tag_id=20).save()
+    InvoiceTag(id=4002, invoice_id=400, tag_id=21).save()
+    InvoiceTag(id=4003, invoice_id=401, tag_id=21).save()
+
+    statements: list[str] = []
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        if statement.lstrip().upper().startswith("SELECT"):
+            statements.append(statement)
+
+    event.listen(db.adapter.engine, "before_cursor_execute", _record)
+    try:
+        customers = Customer.query().many_related("invoices").find()
+        invoices = Invoice.query().many_related("tags").find()
+        assert sorted(item.amount for item in customers[0].invoices) == [250, 350]
+        assert [item.amount for item in customers[1].invoices] == [450]
+        assert sorted(tag.name for tag in invoices[0].tags) == ["paid", "urgent"]
+        assert [tag.name for tag in invoices[1].tags] == ["paid"]
+        assert invoices[2].tags == []
+    finally:
+        event.remove(db.adapter.engine, "before_cursor_execute", _record)
+
+    customer_selects = [statement for statement in statements if re.search(r"from\s+[\[\"`]?customers\b", statement, re.IGNORECASE)]
+    invoice_selects = [statement for statement in statements if re.search(r"from\s+[\[\"`]?invoices\b", statement, re.IGNORECASE)]
+    through_selects = [statement for statement in statements if re.search(r"from\s+[\[\"`]?invoice_tags\b", statement, re.IGNORECASE)]
+    tag_selects = [statement for statement in statements if re.search(r"from\s+[\[\"`]?tags\b", statement, re.IGNORECASE)]
+    assert len(customer_selects) == 1
+    assert len(invoice_selects) == 2
+    assert len(through_selects) == 1
     assert len(tag_selects) == 1
 
 

@@ -20,7 +20,7 @@ backend-specific graph/vector helpers are available through the same
 UModel projections
 ------------------
 
-``UModel.query()`` returns typed model instances. In 0.4.4, serializing a
+``UModel.query()`` returns typed model instances. In 0.4.4 and newer, serializing a
 projected model preserves the selected columns exactly:
 
 .. code-block:: python
@@ -29,6 +29,41 @@ projected model preserves the selected columns exactly:
    data = [user.to_dict() for user in users]
 
    # [{"id": 5, "name": "Ganesh", "age": 28}, ...]
+
+Date and time model fields
+--------------------------
+
+``DateTime`` and ``DateTimeField`` accept ISO-8601 strings and normalize them
+to Python ``datetime`` objects. ``DateTimeField(auto_now_add=True)`` initializes
+a timestamp for new instances; ``DateTimeField(auto_now=True)`` refreshes it on
+every model ``save()`` or ``update()``. SQL-backed model tables use native
+date/time column types.
+
+UModel relationship loading
+---------------------------
+
+In 0.5.0, Django-style ``UModel`` relations can be resolved from instances or
+eager-loaded from the model query chain. Use ``related()`` for single-object
+relations such as ``ForeignKey``, ``ManyToOne``, and ``OneToOne``. Use
+``many_related()`` for ``OneToMany`` and ``ManyToMany`` collections.
+
+.. code-block:: python
+
+   invoices = Invoice.query().related("customer").find()
+   print(invoices[0].customer.name)
+
+   customers = Customer.query().many_related("invoices").find()
+   print(customers[0].invoices)
+
+   invoice = Invoice.query().many_related("tags").first()
+   print([tag.name for tag in invoice.tags])
+
+The same relation names work on individual model instances:
+
+.. code-block:: python
+
+   invoice.related("customer")
+   customer.many_related("invoices")
 
 Common operations
 -----------------

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
@@ -15,6 +16,10 @@ CASCADE = "CASCADE"
 SET_NULL = "SET_NULL"
 RESTRICT = "RESTRICT"
 DO_NOTHING = "DO_NOTHING"
+
+
+def _clear_related_cache(instance) -> None:
+    instance.__dict__.pop("_udom_related_cache", None)
 
 
 class _TypeSpec:
@@ -49,8 +54,22 @@ class JSON(_TypeSpec):
 
 
 class DateTime(_TypeSpec):
-    # Stored as text by default SQL adapters; keep validation compatible.
-    python_type = str
+    """Native datetime model type.
+
+    ISO-8601 strings are accepted at the model boundary and normalized to
+    :class:`datetime.datetime` during validation.  ``auto_now_add`` supplies
+    a value for new model instances, while ``auto_now`` refreshes the value
+    whenever the instance is saved or updated.
+    """
+
+    python_type = datetime
+
+    def __init__(self, *, auto_now: bool = False, auto_now_add: bool = False, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        if auto_now and auto_now_add:
+            raise ValueError("DateTime cannot use both auto_now and auto_now_add")
+        self.auto_now = bool(auto_now)
+        self.auto_now_add = bool(auto_now_add)
 
 
 class AutoField(_TypeSpec):
@@ -65,13 +84,18 @@ class Column:
         type_: Any,
         *,
         primary_key: bool = False,
+        auto: bool = False,
         nullable: bool = False,
         default: Any = _UNSET,
         unique: bool = False,
     ) -> None:
+        if auto and _resolve_python_type(type_) is not int:
+            raise TypeError("auto=True is supported only for integer fields")
         self.type_ = type_
-        self.primary_key = bool(primary_key)
-        self.nullable = bool(nullable)
+        # An auto-generated numeric key is necessarily the table primary key.
+        self.auto = bool(auto)
+        self.primary_key = bool(primary_key or self.auto)
+        self.nullable = False if self.auto else bool(nullable)
         self.default = default
         self.unique = bool(unique)
         self.name: str | None = None
@@ -81,6 +105,9 @@ class Column:
 
     def _default_value(self) -> Any:
         if self.default is _UNSET:
+            type_spec = self.type_
+            if isinstance(type_spec, DateTime) and type_spec.auto_now_add:
+                return datetime.now()
             return _UNSET
         if callable(self.default):
             return self.default()
@@ -98,6 +125,7 @@ class Column:
         return value
 
     def __set__(self, instance, value: Any) -> None:
+        _clear_related_cache(instance)
         instance.__dict__[self.name] = value
 
     def __str__(self) -> str:
@@ -124,7 +152,7 @@ def _resolve_python_type(type_spec: Any) -> Any:
 
 def _annotation_for_column(column: Column) -> Any:
     base = _resolve_python_type(column.type_)
-    if column.nullable:
+    if column.nullable or column.auto:
         return base | None
     return base
 
@@ -225,6 +253,13 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
                 setattr(self, name, default)
         super().__init__(**kwargs)
 
+    def _apply_auto_now_fields(self) -> None:
+        """Refresh declarative DateTime fields configured with ``auto_now``."""
+        for name, column in self.__columns__.items():
+            type_spec = column.type_
+            if isinstance(type_spec, DateTime) and type_spec.auto_now:
+                setattr(self, name, datetime.now())
+
     @classmethod
     def pk_field(cls) -> str | None:
         return getattr(cls, "__pk_field__", None)
@@ -235,6 +270,7 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
         return getattr(self, field) if field and hasattr(self, field) else None
 
     def save(self, db=None):
+        self._apply_auto_now_fields()
         pk_field = self.__class__.pk_field()
         resolved = self._resolve_instance_db(db)
         if pk_field and hasattr(self, pk_field):
@@ -251,7 +287,23 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
                     existing = self.__class__.find_one(where={pk_field: pk_value}, db=resolved)
                     if existing is not None:
                         return self.update(data=self.to_dict(), where={pk_field: pk_value}, db=resolved)
-        return super().save(db=resolved)
+        result = super().save(db=resolved)
+        if pk_field and self.__columns__[pk_field].auto and not getattr(self, pk_field, None):
+            generated_id = result.get("inserted_id") if isinstance(result, dict) else None
+            if generated_id is not None:
+                setattr(self, pk_field, generated_id)
+        return result
+
+    def update(self, data: dict[str, Any] | None = None, where=None, db=None):
+        payload = dict(data) if data is not None else None
+        for name, column in self.__columns__.items():
+            type_spec = column.type_
+            if isinstance(type_spec, DateTime) and type_spec.auto_now:
+                value = datetime.now()
+                setattr(self, name, value)
+                if payload is not None:
+                    payload[name] = value
+        return super().update(data=payload, where=where, db=db)
 
     def refresh_from_db(self, db=None) -> UModel:
         pk_field = self.__class__.pk_field()
@@ -360,6 +412,7 @@ class ForeignKey(Column):
         self.on_delete = on_delete
 
     def __set__(self, instance, value: Any) -> None:
+        _clear_related_cache(instance)
         if value is None:
             if not self.nullable:
                 raise ValueError(f"ForeignKey '{self.name}' cannot be None")
@@ -438,6 +491,26 @@ class _Relation:
     def __set_name__(self, owner, name: str) -> None:
         self.name = name
 
+    def _cache_key(self, owner) -> str | None:
+        if self.name is None:
+            for name, value in vars(owner).items():
+                if value is self:
+                    self.name = name
+                    break
+        return self.name
+
+    def _cached_value(self, instance, owner) -> Any:
+        name = self._cache_key(owner)
+        if name is None:
+            return _UNSET
+        return getattr(instance, "_udom_related_cache", {}).get(name, _UNSET)
+
+    def _cache_value(self, instance, owner, value: Any) -> Any:
+        name = self._cache_key(owner)
+        if name is not None:
+            instance.__dict__.setdefault("_udom_related_cache", {})[name] = value
+        return value
+
 
 class ManyToOne(_Relation):
     """Resolve a single parent record via local foreign key field."""
@@ -451,13 +524,16 @@ class ManyToOne(_Relation):
     def __get__(self, instance, owner):
         if instance is None:
             return self
+        cached = self._cached_value(instance, owner)
+        if cached is not _UNSET:
+            return cached
         if not hasattr(instance, self.fk_field):
             return None
         fk_value = getattr(instance, self.fk_field)
         if fk_value is None:
             return None
         model_cls = _resolve_model_ref(self.to_ref)
-        return model_cls.find_one(where={self.to_field: fk_value})
+        return self._cache_value(instance, owner, model_cls.find_one(where={self.to_field: fk_value}))
 
 
 class OneToOne(_Relation):
@@ -478,13 +554,16 @@ class OneToOne(_Relation):
     def __get__(self, instance, owner):
         if instance is None:
             return self
+        cached = self._cached_value(instance, owner)
+        if cached is not _UNSET:
+            return cached
         if not hasattr(instance, self.local_key):
             return None
         local_value = getattr(instance, self.local_key)
         if local_value is None:
             return None
         model_cls = _resolve_model_ref(self.to_ref)
-        return model_cls.find_one(where={self.foreign_key: local_value})
+        return self._cache_value(instance, owner, model_cls.find_one(where={self.foreign_key: local_value}))
 
 
 class OneToMany(_Relation):
@@ -507,13 +586,20 @@ class OneToMany(_Relation):
     def __get__(self, instance, owner):
         if instance is None:
             return self
+        cached = self._cached_value(instance, owner)
+        if cached is not _UNSET:
+            return cached
         if not hasattr(instance, self.local_key):
             return []
         local_value = getattr(instance, self.local_key)
         if local_value is None:
             return []
         model_cls = _resolve_model_ref(self.to_ref)
-        return model_cls.find(where={self.foreign_key: local_value}, order_by=self.order_by)
+        return self._cache_value(
+            instance,
+            owner,
+            model_cls.find(where={self.foreign_key: local_value}, order_by=self.order_by),
+        )
 
 
 class ManyToMany(_Relation):
@@ -540,6 +626,9 @@ class ManyToMany(_Relation):
     def __get__(self, instance, owner):
         if instance is None:
             return self
+        cached = self._cached_value(instance, owner)
+        if cached is not _UNSET:
+            return cached
         if not hasattr(instance, self.local_key):
             return []
         local_value = getattr(instance, self.local_key)
@@ -550,7 +639,7 @@ class ManyToMany(_Relation):
         links = through_cls.find(where={self.from_key: local_value})
         target_ids = [getattr(link, self.to_key) for link in links if hasattr(link, self.to_key)]
         to_cls = _resolve_model_ref(self.to_ref)
-        return _fetch_many_by_ids(to_cls, self.to_field, target_ids)
+        return self._cache_value(instance, owner, _fetch_many_by_ids(to_cls, self.to_field, target_ids))
 
 
 __all__ = [

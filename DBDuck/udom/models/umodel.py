@@ -134,7 +134,7 @@ class UModel:
             names = self.get_fields().keys()
             data = {name: getattr(self, name) for name in names if hasattr(self, name)}
         else:
-            data = dict(self.__dict__)
+            data = {key: value for key, value in self.__dict__.items() if key != "_udom_related_cache"}
 
         loaded_fields = getattr(self, "_udom_loaded_fields", None)
         if loaded_fields is not None:
@@ -652,11 +652,11 @@ class UModel:
     @classmethod
     def _serialize_for_db(cls, value: Any, db_type: str) -> Any:
         if isinstance(value, datetime):
-            return value.isoformat()
+            return value if db_type == "sql" else value.isoformat()
         if isinstance(value, date):
-            return value.isoformat()
+            return value if db_type == "sql" else value.isoformat()
         if isinstance(value, time):
-            return value.isoformat()
+            return value if db_type == "sql" else value.isoformat()
         if isinstance(value, list):
             serialized = [cls._serialize_for_db(item, db_type) for item in value]
             return json.dumps(serialized, separators=(",", ":")) if db_type == "sql" else serialized
@@ -837,9 +837,14 @@ class ModelQueryBuilder(Generic[TModel]):
     def __init__(self, model_cls: type[TModel], udom) -> None:
         """Initialize with a model class and UDOM instance."""
         from ..query_builder import QueryBuilder
+
         self._model_cls = model_cls
         self._udom = udom
         self._builder = QueryBuilder(udom, model_cls.get_name())
+        self._related_fields: list[str] = []
+        self._many_related_fields: list[str] = []
+        self._related_join_specs: dict[str, tuple[Any, str, list[str]]] = {}
+        self._related_joins_prepared = False
 
     def __getattr__(self, name: str) -> Any:
         """Return model field references from a model-bound query object."""
@@ -968,25 +973,187 @@ class ModelQueryBuilder(Generic[TModel]):
         self._builder.metrics(**kwargs)
         return self
 
+    def related(self, *relations: str) -> ModelQueryBuilder[TModel]:
+        """Eager-load single-object relations on returned model instances."""
+        self._add_relation_names(self._related_fields, relations, method="related")
+        return self
+
+    def many_related(self, *relations: str) -> ModelQueryBuilder[TModel]:
+        """Eager-load collection relations on returned model instances."""
+        self._add_relation_names(self._many_related_fields, relations, method="many_related")
+        return self
+
     # ─────────────────────────────────────────────────────────────────────────
     # Terminal Methods - return model instances
     # ─────────────────────────────────────────────────────────────────────────
 
     def _hydrate(self, row: Mapping[str, Any]) -> TModel:
         """Hydrate a full or projected row using the appropriate validation."""
-        return self._model_cls.from_dict(row, partial=bool(self._builder._select_fields))
+        payload = dict(row)
+        related_values: dict[str, Any] = {}
+        for relation, (target_cls, entity, fields) in self._related_join_specs.items():
+            related_payload = {field: payload.pop(f"{entity}.{field}", None) for field in fields}
+            if any(value is not None for value in related_payload.values()):
+                related_values[relation] = target_cls.from_dict(related_payload)
+            else:
+                related_values[relation] = None
+
+        model = self._model_cls.from_dict(payload, partial=bool(self._builder._select_fields))
+        for relation, value in related_values.items():
+            self._cache_relation(model, relation, value)
+        return model
+
+    @staticmethod
+    def _add_relation_names(target: list[str], relations: tuple[str, ...], *, method: str) -> None:
+        if not relations:
+            raise QueryError(f"{method} requires at least one relation name")
+        for relation in relations:
+            relation_name = str(relation).strip()
+            if not relation_name:
+                raise QueryError(f"{method} requires non-empty relation names")
+            if relation_name not in target:
+                target.append(relation_name)
+
+    def _load_requested_relations(self, models: list[TModel]) -> None:
+        if not models:
+            return
+        for relation in self._related_fields:
+            if relation not in self._related_join_specs:
+                self._prefetch_related(models, relation)
+        for relation in self._many_related_fields:
+            self._prefetch_many_related(models, relation)
+
+    @staticmethod
+    def _cache_relation(model: TModel, relation: str, value: Any) -> None:
+        cache = model.__dict__.setdefault("_udom_related_cache", {})
+        cache[relation] = value
+
+    def _resolve_compat_relation(self, relation: str) -> Any:
+        resolver = getattr(self._model_cls, "_resolve_relation_descriptor", None)
+        if not callable(resolver):
+            raise QueryError("related() and many_related() require DBDuck.models.UModel")
+        return resolver(relation)
+
+    def _prepare_related_joins(self) -> None:
+        """Configure LEFT JOINs and explicit projections for single relations."""
+        if self._related_joins_prepared or not self._related_fields or self._udom.db_type != "sql":
+            return
+        if self._builder._joins:
+            raise QueryError("related() cannot be combined with manual join() calls")
+
+        from DBDuck.models import ForeignKey, ManyToOne, OneToOne, _resolve_model_ref
+
+        base_fields = list(self._builder._select_fields or self._model_cls.get_fields())
+        selected_fields = list(base_fields)
+        joined_entities: set[str] = set()
+        for relation in self._related_fields:
+            descriptor = self._resolve_compat_relation(relation)
+            if isinstance(descriptor, ForeignKey):
+                raise QueryError("query().related() requires a named ManyToOne or OneToOne relation")
+            if isinstance(descriptor, ManyToOne):
+                target_cls = _resolve_model_ref(descriptor.to_ref)
+                local_key, target_key = descriptor.fk_field, descriptor.to_field
+            elif isinstance(descriptor, OneToOne):
+                target_cls = _resolve_model_ref(descriptor.to_ref)
+                local_key, target_key = descriptor.local_key, descriptor.foreign_key
+            else:
+                raise QueryError("related() supports ForeignKey, ManyToOne, and OneToOne relations")
+
+            entity = target_cls.get_name()
+            if entity in joined_entities:
+                raise QueryError("related() cannot join the same target model more than once")
+            joined_entities.add(entity)
+            fields = list(target_cls.get_fields())
+            self._builder.left_join(entity, on=(local_key, target_key))
+            for field in fields:
+                qualified = f"{entity}.{field}"
+                if qualified not in selected_fields:
+                    selected_fields.append(qualified)
+            self._related_join_specs[relation] = (target_cls, entity, fields)
+
+        self._builder.select(*selected_fields)
+        self._related_joins_prepared = True
+
+    def _prefetch_related(self, models: list[TModel], relation: str) -> None:
+        """Batch single-object relations for non-SQL backends."""
+        from DBDuck.models import ForeignKey, ManyToOne, OneToOne, _resolve_model_ref
+
+        descriptor = self._resolve_compat_relation(relation)
+        if isinstance(descriptor, ForeignKey):
+            raise QueryError("query().related() requires a named ManyToOne or OneToOne relation")
+        if isinstance(descriptor, ManyToOne):
+            target_cls = _resolve_model_ref(descriptor.to_ref)
+            local_key, target_key = descriptor.fk_field, descriptor.to_field
+        elif isinstance(descriptor, OneToOne):
+            target_cls = _resolve_model_ref(descriptor.to_ref)
+            local_key, target_key = descriptor.local_key, descriptor.foreign_key
+        else:
+            raise QueryError("related() supports ForeignKey, ManyToOne, and OneToOne relations")
+
+        keys = list(dict.fromkeys(getattr(model, local_key, None) for model in models if getattr(model, local_key, None) is not None))
+        rows = target_cls.find(where={f"{target_key}__in": keys}, db=self._udom) if keys else []
+        by_key = {getattr(row, target_key): row for row in rows if hasattr(row, target_key)}
+        for model in models:
+            self._cache_relation(model, relation, by_key.get(getattr(model, local_key, None)))
+
+    def _prefetch_many_related(self, models: list[TModel], relation: str) -> None:
+        """Batch collection relations across every returned parent model."""
+        from DBDuck.models import ManyToMany, OneToMany, _fetch_many_by_ids, _resolve_model_ref
+
+        descriptor = self._resolve_compat_relation(relation)
+        if isinstance(descriptor, OneToMany):
+            parent_keys = list(dict.fromkeys(getattr(model, descriptor.local_key, None) for model in models if getattr(model, descriptor.local_key, None) is not None))
+            target_cls = _resolve_model_ref(descriptor.to_ref)
+            rows = target_cls.find(
+                where={f"{descriptor.foreign_key}__in": parent_keys},
+                order_by=descriptor.order_by,
+                db=self._udom,
+            ) if parent_keys else []
+            grouped: dict[Any, list[Any]] = {}
+            for row in rows:
+                grouped.setdefault(getattr(row, descriptor.foreign_key, None), []).append(row)
+            for model in models:
+                self._cache_relation(model, relation, grouped.get(getattr(model, descriptor.local_key, None), []))
+            return
+
+        if isinstance(descriptor, ManyToMany):
+            parent_keys = list(dict.fromkeys(getattr(model, descriptor.local_key, None) for model in models if getattr(model, descriptor.local_key, None) is not None))
+            through_cls = _resolve_model_ref(descriptor.through_ref)
+            links = through_cls.find(where={f"{descriptor.from_key}__in": parent_keys}, db=self._udom) if parent_keys else []
+            target_ids = [getattr(link, descriptor.to_key) for link in links if hasattr(link, descriptor.to_key)]
+            target_cls = _resolve_model_ref(descriptor.to_ref)
+            targets = _fetch_many_by_ids(target_cls, descriptor.to_field, target_ids, db=self._udom)
+            by_key = {getattr(target, descriptor.to_field): target for target in targets if hasattr(target, descriptor.to_field)}
+            grouped: dict[Any, list[Any]] = {}
+            for link in links:
+                parent_key = getattr(link, descriptor.from_key, None)
+                target = by_key.get(getattr(link, descriptor.to_key, None))
+                if target is not None:
+                    grouped.setdefault(parent_key, []).append(target)
+            for model in models:
+                self._cache_relation(model, relation, grouped.get(getattr(model, descriptor.local_key, None), []))
+            return
+
+        raise QueryError("many_related() supports OneToMany and ManyToMany relations")
 
     def find(self) -> list[TModel]:
         """Execute query and return list of model instances."""
+        self._prepare_related_joins()
         rows = self._builder.find()
-        return [self._hydrate(row) for row in rows if isinstance(row, Mapping)]
+        models = [self._hydrate(row) for row in rows if isinstance(row, Mapping)]
+        self._load_requested_relations(models)
+        return models
 
     def first(self) -> TModel | None:
         """Execute query and return first model instance or None."""
+        self._prepare_related_joins()
         row = self._builder.first()
         if row is None:
             return None
-        return self._hydrate(row) if isinstance(row, Mapping) else None
+        model = self._hydrate(row) if isinstance(row, Mapping) else None
+        if model is not None:
+            self._load_requested_relations([model])
+        return model
 
     def count(self) -> int:
         """Return count of matching records."""
@@ -1015,16 +1182,31 @@ class ModelQueryBuilder(Generic[TModel]):
 
     def find_page(self, page: int = 1, page_size: int = 20) -> dict[str, Any]:
         """Execute paginated query with model instances."""
+        if self._related_fields:
+            total = self._builder.count()
+            items = self.clone().limit(page_size).offset((page - 1) * page_size).find()
+            return {
+                "items": items,
+                "page": page,
+                "page_size": page_size,
+                "total": total,
+                "total_pages": (total + page_size - 1) // page_size if page_size else 0,
+            }
         result = self._builder.find_page(page=page, page_size=page_size)
         result["items"] = [
             self._hydrate(item) for item in result.get("items", []) if isinstance(item, Mapping)
         ]
+        self._load_requested_relations(result["items"])
         return result
 
     def clone(self) -> ModelQueryBuilder[TModel]:
         """Create a copy of this builder."""
         new_builder = ModelQueryBuilder(self._model_cls, self._udom)
         new_builder._builder = self._builder.clone()
+        new_builder._related_fields = list(self._related_fields)
+        new_builder._many_related_fields = list(self._many_related_fields)
+        new_builder._related_join_specs = dict(self._related_join_specs)
+        new_builder._related_joins_prepared = self._related_joins_prepared
         return new_builder
 
     def to_dict(self) -> dict[str, Any]:

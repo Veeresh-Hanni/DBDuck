@@ -166,6 +166,7 @@ def _column_from_descriptor(name: str, descriptor: DBDuckColumn) -> SAColumn:
         "nullable": bool(descriptor.nullable),
         "primary_key": bool(descriptor.primary_key),
         "unique": bool(descriptor.unique),
+        "autoincrement": bool(getattr(descriptor, "auto", False)),
     }
     server_default = _server_default_for(getattr(descriptor, "default", DBDuckUnset), descriptor.type_)
     if server_default is not None:

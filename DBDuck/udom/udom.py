@@ -627,6 +627,30 @@ class UDOM:
     def ufind(self, model: UModel, where: Mapping[str, Any] | str | None = None) -> Any:
         return self.find(model.get_name(), where=where)
 
+    def related(self, model: UModel, relation: Any) -> Any:
+        """Fetch one declared relation from a Django-style UModel instance.
+
+        Example:
+            invoice = Invoice.find_one(where={"id": 1})
+            customer = db.related(invoice, "customer")
+        """
+        loader = getattr(model, "related", None)
+        if not callable(loader):
+            raise QueryError("related() requires a DBDuck.models.UModel instance")
+        return loader(relation, db=self)
+
+    def many_related(self, model: UModel, relation: Any) -> list[Any]:
+        """Fetch a declared to-many relation from a Django-style UModel instance.
+
+        Example:
+            customer = Customer.find_one(where={"id": 1})
+            invoices = db.many_related(customer, "invoices")
+        """
+        loader = getattr(model, "many_related", None)
+        if not callable(loader):
+            raise QueryError("many_related() requires a DBDuck.models.UModel instance")
+        return loader(relation, db=self)
+
     def udelete(self, model: UModel, where: Mapping[str, Any] | str) -> Any:
         return self.delete(model.get_name(), where=where)
 

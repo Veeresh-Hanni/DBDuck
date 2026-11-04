@@ -223,6 +223,35 @@ def test_mongodb_find_order_by_limit_and_string_where() -> None:
     assert rows[0]["order_id"] == 3
 
 
+def test_mongodb_query_builder_uses_portable_and_or_and_not_conditions() -> None:
+    db = UDOM(db_type="nosql", db_instance="mongodb", url="mongodb://localhost:27017/udom")
+    _install_fake_mongo(db)
+    db.create_many(
+        "users",
+        [
+            {"name": "Alice", "active": True, "role": "admin"},
+            {"name": "Bob", "active": True, "role": "owner"},
+            {"name": "Cara", "active": True, "role": "guest"},
+            {"name": "Dan", "active": False, "role": "admin"},
+        ],
+    )
+
+    and_rows = db.table("users").where(active=True, role="admin").find()
+    or_rows = db.table("users").where_or({"role": "admin"}, {"role": "owner"}).find()
+    mixed_rows = (
+        db.table("users")
+        .where(active=True)
+        .where_or({"role": "admin"}, {"role": "owner"})
+        .find()
+    )
+    not_rows = db.table("users").where_not(role="guest").find()
+
+    assert [row["name"] for row in and_rows] == ["Alice"]
+    assert [row["name"] for row in or_rows] == ["Alice", "Bob", "Dan"]
+    assert [row["name"] for row in mixed_rows] == ["Alice", "Bob"]
+    assert [row["name"] for row in not_rows] == ["Alice", "Bob", "Dan"]
+
+
 def test_mongodb_transaction_commit_and_rollback() -> None:
     db = UDOM(db_type="nosql", db_instance="mongodb", url="mongodb://localhost:27017/udom")
     client = _install_fake_mongo(db)

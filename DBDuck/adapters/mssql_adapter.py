@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from datetime import date, datetime, time
 from typing import Any
 
 from sqlalchemy import text
@@ -22,6 +23,12 @@ class MSSQLAdapter(SQLAlchemyAdapter):
         return "[id] INT IDENTITY(1,1) PRIMARY KEY"
 
     def _type_for_value(self, value: Any) -> str:
+        if isinstance(value, datetime):
+            return "DATETIME2"
+        if isinstance(value, date):
+            return "DATE"
+        if isinstance(value, time):
+            return "TIME"
         if isinstance(value, bool):
             return "BIT"
         if isinstance(value, int):
