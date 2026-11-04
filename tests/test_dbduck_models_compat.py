@@ -133,6 +133,25 @@ def test_integer_auto_field_generates_and_assigns_primary_keys(tmp_path) -> None
     assert [record.name for record in AutoRecord.find(order_by="id")] == ["first", "second"]
 
 
+def test_custom_named_auto_field_creates_the_declared_column(tmp_path) -> None:
+    class AutoRecord(UModel):
+        class Meta:
+            db_table = "custom_auto_records"
+
+        record_id = Column(Integer, auto=True)
+        name = Column(String, nullable=False)
+
+    db_file = tmp_path / "dbduck_custom_auto_fields.db"
+    db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
+    AutoRecord.bind(db)
+
+    first = AutoRecord(name="first")
+    first.save()
+
+    assert first.record_id == 1
+    assert AutoRecord.find_one(where={"record_id": 1}).name == "first"
+
+
 def test_dbduck_models_django_style_sqlite_crud(tmp_path) -> None:
     db_file = tmp_path / "dbduck_models_compat.db"
     db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
@@ -383,8 +402,11 @@ def test_dbduck_models_query_many_related_loads_collections(tmp_path) -> None:
     try:
         customers = Customer.query().many_related("invoices").find()
         invoices = Invoice.query().many_related("tags").find()
+        projected = Customer.query().select("name").many_related("invoices").find()
         assert sorted(item.amount for item in customers[0].invoices) == [250, 350]
         assert [item.amount for item in customers[1].invoices] == [450]
+        assert sorted(item.amount for item in projected[0].invoices) == [250, 350]
+        assert projected[0].to_dict() == {"name": "Alice"}
         assert sorted(tag.name for tag in invoices[0].tags) == ["paid", "urgent"]
         assert [tag.name for tag in invoices[1].tags] == ["paid"]
         assert invoices[2].tags == []
@@ -395,10 +417,40 @@ def test_dbduck_models_query_many_related_loads_collections(tmp_path) -> None:
     invoice_selects = [statement for statement in statements if re.search(r"from\s+[\[\"`]?invoices\b", statement, re.IGNORECASE)]
     through_selects = [statement for statement in statements if re.search(r"from\s+[\[\"`]?invoice_tags\b", statement, re.IGNORECASE)]
     tag_selects = [statement for statement in statements if re.search(r"from\s+[\[\"`]?tags\b", statement, re.IGNORECASE)]
-    assert len(customer_selects) == 1
-    assert len(invoice_selects) == 2
+    assert len(customer_selects) == 2
+    assert len(invoice_selects) == 3
     assert len(through_selects) == 1
     assert len(tag_selects) == 1
+
+
+def test_direct_relation_helpers_populate_descriptor_cache(tmp_path) -> None:
+    import re
+
+    from sqlalchemy import event
+
+    db_file = tmp_path / "dbduck_direct_relation_cache.db"
+    db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
+    Customer.bind(db)
+    Invoice.bind(db)
+    Customer(id=1, name="Alice").save()
+    Invoice(id=600, customer_id=1, amount=50).save()
+    invoice = Invoice.find_one(where={"id": 600})
+    assert invoice is not None
+
+    customer_selects: list[str] = []
+
+    def _record(conn, cursor, statement, parameters, context, executemany):
+        if re.search(r"from\s+[\[\"`]?customers\b", statement, re.IGNORECASE):
+            customer_selects.append(statement)
+
+    event.listen(db.adapter.engine, "before_cursor_execute", _record)
+    try:
+        assert invoice.related("customer").name == "Alice"
+        assert invoice.customer.name == "Alice"
+    finally:
+        event.remove(db.adapter.engine, "before_cursor_execute", _record)
+
+    assert len(customer_selects) == 1
 
 
 def test_dbduck_models_relations_one_to_one_one_to_many_many_to_many(tmp_path) -> None:

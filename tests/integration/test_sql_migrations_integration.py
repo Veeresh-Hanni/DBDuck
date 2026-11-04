@@ -8,7 +8,7 @@ from sqlalchemy.schema import MetaData, Table
 
 from DBDuck.cli.main import app
 
-from ._helpers import env_value, require_env_flag, unique_entity
+from ._helpers import ensure_test_database, env_value, require_env_flag, unique_entity
 
 SQL_MIGRATION_CASES = [
     pytest.param(
@@ -18,14 +18,14 @@ SQL_MIGRATION_CASES = [
     ),
     pytest.param(
         "mysql",
-        lambda _project_dir: env_value("MYSQL_TEST_URL", "mysql+pymysql://username:pass@localhost:3306/udom_test"),
+        lambda _project_dir: env_value("MYSQL_TEST_URL", "mysql+pymysql://username:pass@localhost:3306/dbduck_test"),
         id="mysql",
         marks=require_env_flag("RUN_MYSQL_INTEGRATION", reason="Set RUN_MYSQL_INTEGRATION=1 to run MySQL integration"),
     ),
     pytest.param(
         "postgres",
         lambda _project_dir: env_value(
-            "POSTGRES_TEST_URL", "postgresql+psycopg2://username:pass@localhost:5432/udom_test"
+            "POSTGRES_TEST_URL", "postgresql+psycopg2://username:pass@localhost:5432/dbduck_test"
         ),
         id="postgres",
         marks=require_env_flag(
@@ -80,6 +80,7 @@ def _drop_table_if_exists(engine, table_name: str) -> None:
 
 
 def _cleanup_tables(url: str, table_names: list[str]) -> None:
+    ensure_test_database(url)
     engine = create_engine(url)
     try:
         for table_name in ["alembic_version", *reversed(table_names)]:

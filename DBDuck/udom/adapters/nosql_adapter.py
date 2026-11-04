@@ -42,7 +42,7 @@ class NoSQLAdapter(BaseAdapter):
 
         try:
             if self.db_instance != "mongodb":
-                return query
+                raise QueryError(f"{self.db_instance} is not implemented; only mongodb is currently supported")
 
             self._ensure_mongo()
             session = self._active_session()
@@ -232,7 +232,7 @@ class NoSQLAdapter(BaseAdapter):
     def count(self, entity: str, where: Mapping[str, Any] | str | None = None) -> int:
         native_where = self._normalize_where(where)
         if self.db_instance != "mongodb":
-            return 0
+            raise QueryError(f"{self.db_instance} is not implemented; only mongodb is currently supported")
         self._ensure_mongo()
         collection = self._db[entity.lower()]
         total = self._run_with_retry(
@@ -334,10 +334,11 @@ class NoSQLAdapter(BaseAdapter):
         self.begin()
         try:
             yield self
-            self.commit()
         except Exception:
             self.rollback()
             raise
+        else:
+            self.commit()
 
     def _active_session(self):
         return getattr(self._local, "session", None)
@@ -673,7 +674,7 @@ class NoSQLAdapter(BaseAdapter):
         if self.db_instance == "mongodb":
             self._ensure_mongo()
             return self._run_with_retry(lambda: self._db.command("ping"), operation="ping", entity="-")
-        return {"ok": 1, "db_instance": self.db_instance}
+        raise QueryError(f"{self.db_instance} is not implemented; only mongodb is currently supported")
 
     def close(self) -> None:
         if self.db_instance == "mongodb":
@@ -683,7 +684,7 @@ class NoSQLAdapter(BaseAdapter):
 
     def ensure_indexes(self, entity: str, indexes: list[Mapping[str, Any]]) -> Any:
         if self.db_instance != "mongodb":
-            return {"status": "noop", "db_instance": self.db_instance}
+            raise QueryError(f"{self.db_instance} is not implemented; only mongodb is currently supported")
         self._ensure_mongo()
         if not isinstance(indexes, list):
             raise QueryError("indexes must be a list")

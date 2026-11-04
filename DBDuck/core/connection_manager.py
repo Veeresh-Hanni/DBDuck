@@ -39,6 +39,7 @@ class ConnectionManager:
                 if cls._instance is None:
                     cls._instance = super().__new__(cls)
                     cls._instance._engines = {}
+                    cls._instance._engine_refcounts = {}
                     cls._instance._sessions = {}
                     cls._instance._lock = threading.RLock()
                     cls._instance._logger = get_logger()
@@ -70,6 +71,12 @@ class ConnectionManager:
             database=database or None,
         )
 
+    @classmethod
+    def is_private_sqlite_memory_url(cls, url: str) -> bool:
+        """Whether an SQLite URL should create an isolated in-memory database."""
+        parsed = cls.parse_url(url)
+        return parsed.dialect == "sqlite" and parsed.database == ":memory:"
+
     def get_engine(
         self,
         url: str,
@@ -80,13 +87,16 @@ class ConnectionManager:
         pool_recycle: int = 1800,
         pool_pre_ping: bool = True,
         echo: bool = False,
+        isolated: bool = False,
     ) -> Engine:
         """Get or build an Engine for the URL with pooling."""
         url = self.normalize_url(url)
         with self._lock:
-            engine = self._engines.get(url)
-            if engine is not None:
-                return engine
+            if not isolated:
+                engine = self._engines.get(url)
+                if engine is not None:
+                    self._engine_refcounts[url] = self._engine_refcounts.get(url, 0) + 1
+                    return engine
             try:
                 parsed = self.parse_url(url)
                 kwargs: dict[str, Any] = {"echo": echo}
@@ -101,7 +111,9 @@ class ConnectionManager:
                         }
                     )
                 engine = create_engine(url, future=True, **kwargs)
-                self._engines[url] = engine
+                if not isolated:
+                    self._engines[url] = engine
+                    self._engine_refcounts[url] = 1
                 log_event(
                     self._logger,
                     20,
@@ -119,15 +131,28 @@ class ConnectionManager:
             session = self._sessions.get(url)
             if session is not None:
                 return session
-            engine = self.get_engine(url)
+            # A scoped session belongs to the adapter that already acquired the
+            # engine.  Do not acquire a second reference merely to build it.
+            engine = self._engines.get(url)
+            if engine is None:
+                engine = self.get_engine(url)
             factory = sessionmaker(bind=engine, autoflush=False, autocommit=False, future=True)
             session = scoped_session(factory)
             self._sessions[url] = session
             return session
 
-    def dispose_engine(self, url: str) -> None:
-        """Dispose one cached engine and remove associated session factory."""
+    def dispose_engine(self, url: str, *, engine: Engine | None = None, isolated: bool = False) -> None:
+        """Release one adapter's reference and dispose only the final user."""
+        if isolated:
+            if engine is not None:
+                engine.dispose()
+            return
         with self._lock:
+            references = self._engine_refcounts.get(url, 0)
+            if references > 1:
+                self._engine_refcounts[url] = references - 1
+                return
+            self._engine_refcounts.pop(url, None)
             session = self._sessions.pop(url, None)
             if session is not None:
                 session.remove()
@@ -141,6 +166,7 @@ class ConnectionManager:
             for session in self._sessions.values():
                 session.remove()
             self._sessions.clear()
+            self._engine_refcounts.clear()
             for engine in self._engines.values():
                 engine.dispose()
             self._engines.clear()

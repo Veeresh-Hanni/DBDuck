@@ -585,3 +585,8 @@ class TestQueryBuilderOrConditions:
         qb = db.table("users").where(active=1).where_or({"role": "admin"}, {"role": "superuser"})
         state = qb.to_dict()
         assert "$and" in state["where"]
+
+    @pytest.mark.parametrize("groups", [(), ({},), ("invalid",)])
+    def test_where_or_rejects_empty_or_invalid_groups(self, db, groups):
+        with pytest.raises(ValueError, match="where_or"):
+            db.table("users").where_or(*groups)

@@ -11,7 +11,7 @@ import pytest
 from DBDuck import UDOM
 from DBDuck.adapters.mssql_adapter import MSSQLAdapter
 from DBDuck.adapters.mysql_adapter import MySQLAdapter
-from DBDuck.core.exceptions import QueryError
+from DBDuck.core.exceptions import ConnectionError, QueryError
 from DBDuck.core.security import SensitiveFieldProtector
 from DBDuck.udom.adapters.graph_adapter import GraphAdapter
 from DBDuck.udom.adapters.nosql_adapter import NoSQLAdapter
@@ -241,8 +241,8 @@ class TestBUG14:
 
     def test_legitimate_use_works(self):
         adapter = GraphAdapter(driver=None)
-        result = adapter.find("User", where="name = 'alice'")
-        assert result["params"] == {"w_0": "alice"}
+        with pytest.raises(ConnectionError, match="driver and a database URL"):
+            adapter.find("User", where="name = 'alice'")
 
 
 class TestBUG15:
@@ -253,8 +253,8 @@ class TestBUG15:
 
     def test_legitimate_use_works(self):
         adapter = GraphAdapter(driver=None)
-        result = adapter.update("User", {"name": "alice"}, where="age > 20")
-        assert "SET n += {name: $set_0}" in result["query"]
+        with pytest.raises(ConnectionError, match="driver and a database URL"):
+            adapter.update("User", {"name": "alice"}, where="age > 20")
 
 
 class TestBUG16:
@@ -278,8 +278,8 @@ class TestBUG17:
 
     def test_legitimate_use_works(self):
         adapter = GraphAdapter(driver=None)
-        result = adapter.find("User")
-        assert "MATCH (n:User)" in result["query"]
+        with pytest.raises(ConnectionError, match="driver and a database URL"):
+            adapter.find("User")
 
 
 class TestBUG18:

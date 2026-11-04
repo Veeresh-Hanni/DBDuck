@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from DBDuck import UDOM
-from DBDuck.core.exceptions import ConnectionError
+from DBDuck.core.exceptions import ConnectionError, QueryError
 
 
 def test_udom_ping_sql(tmp_path) -> None:
@@ -17,8 +17,8 @@ def test_udom_ping_sql(tmp_path) -> None:
 
 def test_udom_ping_nosql_non_mongo() -> None:
     db = UDOM(db_type="nosql", db_instance="redis", url="redis://localhost:6379")
-    result = db.ping()
-    assert result["ok"] == 1
+    with pytest.raises(QueryError, match="only mongodb"):
+        db.ping()
     db.close()
 
 

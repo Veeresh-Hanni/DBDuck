@@ -68,7 +68,8 @@ class TransactionManager:
         conn = self.begin()
         try:
             yield conn
-            self.commit()
         except Exception:
             self.rollback()
             raise
+        else:
+            self.commit()

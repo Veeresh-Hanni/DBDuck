@@ -68,6 +68,73 @@ jobs:
       - name: Scan source code
         run: python -m bandit -r DBDuck
 
+  sql-integration:
+    name: Live ${{ matrix.backend }} integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [mysql, postgres]
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: dbduck_test
+          MYSQL_USER: dbduck
+          MYSQL_PASSWORD: dbduck
+          MYSQL_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -proot"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: dbduck_test
+          POSTGRES_USER: dbduck
+          POSTGRES_PASSWORD: dbduck
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U dbduck -d dbduck_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install package and SQL drivers
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install ".[dev,mysql,postgres]"
+
+      - name: Run MySQL integration tests
+        if: matrix.backend == 'mysql'
+        env:
+          RUN_MYSQL_INTEGRATION: "1"
+          MYSQL_TEST_URL: mysql+pymysql://dbduck:dbduck@127.0.0.1:3306/dbduck_test
+        run: python -m pytest -q tests/integration/test_sql_migrations_integration.py tests/integration/test_live_sql_backends.py
+
+      - name: Run PostgreSQL integration tests
+        if: matrix.backend == 'postgres'
+        env:
+          RUN_POSTGRES_INTEGRATION: "1"
+          POSTGRES_TEST_URL: postgresql+psycopg2://dbduck:dbduck@127.0.0.1:5432/dbduck_test
+        run: python -m pytest -q tests/integration/test_sql_migrations_integration.py tests/integration/test_live_sql_backends.py
+
   package:
     name: Package
     runs-on: ubuntu-latest

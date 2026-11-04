@@ -51,6 +51,7 @@ class SQLAlchemyAdapter(BaseAdapter):
         self._conn_manager = ConnectionManager()
         self._logger = get_logger(options.get("log_level"))
         self._conn_manager._logger = self._logger
+        self._isolated_in_memory = self._conn_manager.is_private_sqlite_memory_url(url)
         self.engine = self._conn_manager.get_engine(
             url=url,
             pool_size=int(options.get("pool_size", 5)),
@@ -59,6 +60,7 @@ class SQLAlchemyAdapter(BaseAdapter):
             pool_recycle=int(options.get("pool_recycle", 1800)),
             pool_pre_ping=bool(options.get("pool_pre_ping", True)),
             echo=False,
+            isolated=self._isolated_in_memory,
         )
         self._tx = TransactionManager(self.engine)
         self._prepared_cache: dict[str, str] = {}
@@ -1084,7 +1086,11 @@ class SQLAlchemyAdapter(BaseAdapter):
         return self.run_native("SELECT 1")
 
     def close(self) -> None:
-        self._conn_manager.dispose_engine(self.url)
+        self._conn_manager.dispose_engine(
+            self.url,
+            engine=self.engine,
+            isolated=self._isolated_in_memory,
+        )
 
     def create_view(self, name: str, select_query: str, *, replace: bool = False) -> Any:
         """Create a SQL view. Admin/internal use only."""

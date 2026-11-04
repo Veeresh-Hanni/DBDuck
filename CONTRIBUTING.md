@@ -92,6 +92,23 @@ Before submitting PR:
 pytest
 ```
 
+To exercise a local MySQL or PostgreSQL server, install the matching extra and
+set its test URL. The integration tests create uniquely named temporary tables
+and remove them when complete.
+
+```bash
+pip install ".[dev,mysql,postgres]"
+
+# PowerShell
+$env:RUN_MYSQL_INTEGRATION = "1"
+$env:MYSQL_TEST_URL = "mysql+pymysql://USER:PASSWORD@localhost:3306/dbduck_test"
+pytest -q tests/integration/test_sql_migrations_integration.py tests/integration/test_live_sql_backends.py
+
+$env:RUN_POSTGRES_INTEGRATION = "1"
+$env:POSTGRES_TEST_URL = "postgresql+psycopg2://USER:PASSWORD@localhost:5432/dbduck_test"
+pytest -q tests/integration/test_sql_migrations_integration.py tests/integration/test_live_sql_backends.py
+```
+
 ✔ Ensure:
 
 * No errors

@@ -112,9 +112,12 @@ class QueryBuilder:
         Example:
             db.table("users").where_or({"role": "admin"}, {"role": "superuser"})
         """
+        if not condition_groups:
+            raise ValueError("where_or requires at least one non-empty condition mapping")
         for group in condition_groups:
-            if isinstance(group, Mapping) and group:
-                self._or_conditions.append(_normalize_condition_mapping(group))
+            if not isinstance(group, Mapping) or not group:
+                raise ValueError("where_or accepts only non-empty condition mappings")
+            self._or_conditions.append(_normalize_condition_mapping(group))
         return self
 
     def where_in(self, field: str, values: list[Any]) -> QueryBuilder:

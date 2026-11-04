@@ -156,10 +156,8 @@ def test_umodel_sql_bulk_create(tmp_path) -> None:
 def test_umodel_nosql_mongo_style_with_non_mongo_backend() -> None:
     db = UDOM(db_type="nosql", db_instance="redis", url="redis://localhost:6379")
     Event.bind(db)
-    created = Event(type="login", ok=True).save()
-    assert created["insert"] == "events"
-    found = Event.find(where={"ok": True})
-    assert isinstance(found, list)
+    with pytest.raises(QueryError, match="only mongodb"):
+        Event(type="login", ok=True).save()
 
 
 def test_umodel_delete_infers_id(tmp_path) -> None:

@@ -14,15 +14,7 @@ class AIAdapter(BaseAdapter):
         self.options = options
 
     def run_native(self, query: Any, params: Mapping[str, Any] | None = None):
-        if params:
-            raise QueryError("AIAdapter does not support params argument")
-        return {
-            "db_type": "ai",
-            "db_instance": self.db_instance,
-            "url": self.url,
-            "native_query": query,
-            "note": "AI adapter is currently a pass-through stub.",
-        }
+        raise QueryError("AI backends are not implemented and cannot execute database operations")
 
     def convert_uql(self, uql_query: str):
         return {
@@ -59,4 +51,4 @@ class AIAdapter(BaseAdapter):
         return 0
 
     def ping(self) -> Any:
-        return {"ok": 1, "db_type": "ai", "db_instance": self.db_instance}
+        raise QueryError("AI backends are not implemented and cannot be pinged")

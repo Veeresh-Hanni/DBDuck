@@ -13,14 +13,14 @@ SQL_CASES = [
     pytest.param(
         "mysql",
         "RUN_MYSQL_INTEGRATION",
-        lambda: env_value("MYSQL_TEST_URL", "mysql+pymysql://username:pass@localhost:3306/udom_test"),
+        lambda: env_value("MYSQL_TEST_URL", "mysql+pymysql://username:pass@localhost:3306/dbduck_test"),
         id="mysql",
         marks=require_env_flag("RUN_MYSQL_INTEGRATION", reason="Set RUN_MYSQL_INTEGRATION=1 to run MySQL integration"),
     ),
     pytest.param(
         "postgres",
         "RUN_POSTGRES_INTEGRATION",
-        lambda: env_value("POSTGRES_TEST_URL", "postgresql+psycopg2://username:pass@localhost:5432/udom_test"),
+        lambda: env_value("POSTGRES_TEST_URL", "postgresql+psycopg2://username:pass@localhost:5432/dbduck_test"),
         id="postgres",
         marks=require_env_flag(
             "RUN_POSTGRES_INTEGRATION", reason="Set RUN_POSTGRES_INTEGRATION=1 to run PostgreSQL integration"

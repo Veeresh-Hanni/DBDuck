@@ -134,7 +134,11 @@ class UModel:
             names = self.get_fields().keys()
             data = {name: getattr(self, name) for name in names if hasattr(self, name)}
         else:
-            data = {key: value for key, value in self.__dict__.items() if key != "_udom_related_cache"}
+            data = {
+                key: value
+                for key, value in self.__dict__.items()
+                if key not in {"_udom_related_cache", "_udom_prefetch_values"}
+            }
 
         loaded_fields = getattr(self, "_udom_loaded_fields", None)
         if loaded_fields is not None:
@@ -845,6 +849,7 @@ class ModelQueryBuilder(Generic[TModel]):
         self._many_related_fields: list[str] = []
         self._related_join_specs: dict[str, tuple[Any, str, list[str]]] = {}
         self._related_joins_prepared = False
+        self._hidden_prefetch_fields: set[str] = set()
 
     def __getattr__(self, name: str) -> Any:
         """Return model field references from a model-bound query object."""
@@ -990,6 +995,7 @@ class ModelQueryBuilder(Generic[TModel]):
     def _hydrate(self, row: Mapping[str, Any]) -> TModel:
         """Hydrate a full or projected row using the appropriate validation."""
         payload = dict(row)
+        hidden_values = {field: payload.pop(field) for field in self._hidden_prefetch_fields if field in payload}
         related_values: dict[str, Any] = {}
         for relation, (target_cls, entity, fields) in self._related_join_specs.items():
             related_payload = {field: payload.pop(f"{entity}.{field}", None) for field in fields}
@@ -999,6 +1005,8 @@ class ModelQueryBuilder(Generic[TModel]):
                 related_values[relation] = None
 
         model = self._model_cls.from_dict(payload, partial=bool(self._builder._select_fields))
+        if hidden_values:
+            model.__dict__["_udom_prefetch_values"] = hidden_values
         for relation, value in related_values.items():
             self._cache_relation(model, relation, value)
         return model
@@ -1022,6 +1030,33 @@ class ModelQueryBuilder(Generic[TModel]):
                 self._prefetch_related(models, relation)
         for relation in self._many_related_fields:
             self._prefetch_many_related(models, relation)
+
+    def _prepare_prefetch_fields(self) -> None:
+        """Add relation keys needed for batching without exposing them in projections."""
+        if self._builder._select_fields is None:
+            return
+        required_fields: set[str] = set()
+        if self._udom.db_type != "sql":
+            for relation in self._related_fields:
+                descriptor = self._resolve_compat_relation(relation)
+                if hasattr(descriptor, "fk_field"):
+                    required_fields.add(descriptor.fk_field)
+                elif hasattr(descriptor, "local_key"):
+                    required_fields.add(descriptor.local_key)
+        for relation in self._many_related_fields:
+            descriptor = self._resolve_compat_relation(relation)
+            required_fields.add(descriptor.local_key)
+        for field in required_fields:
+            if field not in self._builder._select_fields:
+                self._builder._select_fields.append(field)
+                self._hidden_prefetch_fields.add(field)
+
+    @staticmethod
+    def _relation_key(model: TModel, field: str) -> Any:
+        cached = getattr(model, "_udom_prefetch_values", {})
+        if field in cached:
+            return cached[field]
+        return getattr(model, field, None)
 
     @staticmethod
     def _cache_relation(model: TModel, relation: str, value: Any) -> None:
@@ -1090,11 +1125,11 @@ class ModelQueryBuilder(Generic[TModel]):
         else:
             raise QueryError("related() supports ForeignKey, ManyToOne, and OneToOne relations")
 
-        keys = list(dict.fromkeys(getattr(model, local_key, None) for model in models if getattr(model, local_key, None) is not None))
+        keys = list(dict.fromkeys(self._relation_key(model, local_key) for model in models if self._relation_key(model, local_key) is not None))
         rows = target_cls.find(where={f"{target_key}__in": keys}, db=self._udom) if keys else []
         by_key = {getattr(row, target_key): row for row in rows if hasattr(row, target_key)}
         for model in models:
-            self._cache_relation(model, relation, by_key.get(getattr(model, local_key, None)))
+            self._cache_relation(model, relation, by_key.get(self._relation_key(model, local_key)))
 
     def _prefetch_many_related(self, models: list[TModel], relation: str) -> None:
         """Batch collection relations across every returned parent model."""
@@ -1102,7 +1137,7 @@ class ModelQueryBuilder(Generic[TModel]):
 
         descriptor = self._resolve_compat_relation(relation)
         if isinstance(descriptor, OneToMany):
-            parent_keys = list(dict.fromkeys(getattr(model, descriptor.local_key, None) for model in models if getattr(model, descriptor.local_key, None) is not None))
+            parent_keys = list(dict.fromkeys(self._relation_key(model, descriptor.local_key) for model in models if self._relation_key(model, descriptor.local_key) is not None))
             target_cls = _resolve_model_ref(descriptor.to_ref)
             rows = target_cls.find(
                 where={f"{descriptor.foreign_key}__in": parent_keys},
@@ -1113,11 +1148,11 @@ class ModelQueryBuilder(Generic[TModel]):
             for row in rows:
                 grouped.setdefault(getattr(row, descriptor.foreign_key, None), []).append(row)
             for model in models:
-                self._cache_relation(model, relation, grouped.get(getattr(model, descriptor.local_key, None), []))
+                self._cache_relation(model, relation, grouped.get(self._relation_key(model, descriptor.local_key), []))
             return
 
         if isinstance(descriptor, ManyToMany):
-            parent_keys = list(dict.fromkeys(getattr(model, descriptor.local_key, None) for model in models if getattr(model, descriptor.local_key, None) is not None))
+            parent_keys = list(dict.fromkeys(self._relation_key(model, descriptor.local_key) for model in models if self._relation_key(model, descriptor.local_key) is not None))
             through_cls = _resolve_model_ref(descriptor.through_ref)
             links = through_cls.find(where={f"{descriptor.from_key}__in": parent_keys}, db=self._udom) if parent_keys else []
             target_ids = [getattr(link, descriptor.to_key) for link in links if hasattr(link, descriptor.to_key)]
@@ -1131,13 +1166,14 @@ class ModelQueryBuilder(Generic[TModel]):
                 if target is not None:
                     grouped.setdefault(parent_key, []).append(target)
             for model in models:
-                self._cache_relation(model, relation, grouped.get(getattr(model, descriptor.local_key, None), []))
+                self._cache_relation(model, relation, grouped.get(self._relation_key(model, descriptor.local_key), []))
             return
 
         raise QueryError("many_related() supports OneToMany and ManyToMany relations")
 
     def find(self) -> list[TModel]:
         """Execute query and return list of model instances."""
+        self._prepare_prefetch_fields()
         self._prepare_related_joins()
         rows = self._builder.find()
         models = [self._hydrate(row) for row in rows if isinstance(row, Mapping)]
@@ -1146,6 +1182,7 @@ class ModelQueryBuilder(Generic[TModel]):
 
     def first(self) -> TModel | None:
         """Execute query and return first model instance or None."""
+        self._prepare_prefetch_fields()
         self._prepare_related_joins()
         row = self._builder.first()
         if row is None:
@@ -1182,6 +1219,7 @@ class ModelQueryBuilder(Generic[TModel]):
 
     def find_page(self, page: int = 1, page_size: int = 20) -> dict[str, Any]:
         """Execute paginated query with model instances."""
+        self._prepare_prefetch_fields()
         if self._related_fields:
             total = self._builder.count()
             items = self.clone().limit(page_size).offset((page - 1) * page_size).find()
@@ -1207,6 +1245,7 @@ class ModelQueryBuilder(Generic[TModel]):
         new_builder._many_related_fields = list(self._many_related_fields)
         new_builder._related_join_specs = dict(self._related_join_specs)
         new_builder._related_joins_prepared = self._related_joins_prepared
+        new_builder._hidden_prefetch_fields = set(self._hidden_prefetch_fields)
         return new_builder
 
     def to_dict(self) -> dict[str, Any]:

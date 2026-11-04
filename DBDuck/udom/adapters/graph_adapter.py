@@ -53,7 +53,7 @@ class GraphAdapter(BaseAdapter):
         bound = dict(params or {})
         driver = self._get_driver()
         if driver is None:
-            return {"query": query, "params": bound}
+            raise ConnectionError("Neo4j driver and a database URL are required for graph operations")
         try:
             log_event(self._logger, 20, "Executing graph query", event="query.execute", db=self.db_instance)
             with driver.session(database=self._database) as session:

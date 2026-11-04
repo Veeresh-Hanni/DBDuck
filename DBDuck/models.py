@@ -261,6 +261,51 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
                 setattr(self, name, datetime.now())
 
     @classmethod
+    def _ensure_declared_sql_schema(cls, resolved) -> None:
+        """Create the declared SQL schema before a compatibility-model write.
+
+        Payload-based table inference cannot represent primary keys, foreign
+        keys, uniqueness, nullability, defaults, or custom auto-ID columns.
+        """
+        if not cls.__columns__:
+            return
+        if getattr(resolved, "db_type", None) != "sql":
+            return
+        engine = getattr(getattr(resolved, "adapter", None), "engine", None)
+        if engine is None:
+            return
+        try:
+            existing_tables = set(sa_inspect(engine).get_table_names())
+        except Exception:
+            return
+        if cls.get_name() in existing_tables:
+            return
+
+        # A table constructed for one model has its own SQLAlchemy MetaData.
+        # Build metadata for the model and its FK dependencies together so a
+        # first write to a child model can create a real FK constraint.
+        pending = [cls]
+        model_classes: list[type[UModel]] = []
+        while pending:
+            model_cls = pending.pop()
+            if model_cls in model_classes:
+                continue
+            model_classes.append(model_cls)
+            for column in getattr(model_cls, "__columns__", {}).values():
+                if isinstance(column, ForeignKey):
+                    pending.append(column.to)
+
+        from DBDuck.alembic_support import build_metadata_from_models
+
+        metadata = build_metadata_from_models(model_classes)
+        metadata.create_all(bind=engine, checkfirst=True)
+        for model_cls in model_classes:
+            table_name = model_cls.get_name()
+            if table_name not in existing_tables:
+                model_cls._ensure_schema_history_table(engine)
+                model_cls._record_schema_migration(engine, operation="create_table", details={"table": table_name})
+
+    @classmethod
     def pk_field(cls) -> str | None:
         return getattr(cls, "__pk_field__", None)
 
@@ -273,6 +318,7 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
         self._apply_auto_now_fields()
         pk_field = self.__class__.pk_field()
         resolved = self._resolve_instance_db(db)
+        self.__class__._ensure_declared_sql_schema(resolved)
         if pk_field and hasattr(self, pk_field):
             pk_value = getattr(self, pk_field)
             if pk_value is not None:
@@ -293,6 +339,12 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
             if generated_id is not None:
                 setattr(self, pk_field, generated_id)
         return result
+
+    @classmethod
+    def bulk_create(cls, rows, db=None):
+        resolved = cls._resolve_db(db)
+        cls._ensure_declared_sql_schema(resolved)
+        return super().bulk_create(rows, db=resolved)
 
     def update(self, data: dict[str, Any] | None = None, where=None, db=None):
         payload = dict(data) if data is not None else None
@@ -322,6 +374,10 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
         resolved = self._resolve_instance_db(db)
         descriptor = self._resolve_relation_descriptor(relation)
 
+        cached = self._cached_relation_result(descriptor)
+        if cached is not _UNSET:
+            return cached
+
         if isinstance(descriptor, ForeignKey):
             if not descriptor.name or not hasattr(self, descriptor.name):
                 return None
@@ -329,7 +385,8 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
             if local_value is None:
                 return None
             target_cls = descriptor.to
-            return target_cls.find_one(where={descriptor.to_field: local_value}, db=resolved)
+            value = target_cls.find_one(where={descriptor.to_field: local_value}, db=resolved)
+            return self._cache_relation_result(descriptor, value)
 
         if isinstance(descriptor, ManyToOne):
             if not hasattr(self, descriptor.fk_field):
@@ -338,7 +395,8 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
             if local_value is None:
                 return None
             target_cls = _resolve_model_ref(descriptor.to_ref)
-            return target_cls.find_one(where={descriptor.to_field: local_value}, db=resolved)
+            value = target_cls.find_one(where={descriptor.to_field: local_value}, db=resolved)
+            return self._cache_relation_result(descriptor, value)
 
         if isinstance(descriptor, OneToOne):
             if not hasattr(self, descriptor.local_key):
@@ -347,7 +405,8 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
             if local_value is None:
                 return None
             target_cls = _resolve_model_ref(descriptor.to_ref)
-            return target_cls.find_one(where={descriptor.foreign_key: local_value}, db=resolved)
+            value = target_cls.find_one(where={descriptor.foreign_key: local_value}, db=resolved)
+            return self._cache_relation_result(descriptor, value)
 
         raise QueryError("related supports ForeignKey, ManyToOne, and OneToOne relations")
 
@@ -356,6 +415,10 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
         resolved = self._resolve_instance_db(db)
         descriptor = self._resolve_relation_descriptor(relation)
 
+        cached = self._cached_relation_result(descriptor)
+        if cached is not _UNSET:
+            return cached
+
         if isinstance(descriptor, OneToMany):
             if not hasattr(self, descriptor.local_key):
                 return []
@@ -363,7 +426,8 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
             if local_value is None:
                 return []
             target_cls = _resolve_model_ref(descriptor.to_ref)
-            return target_cls.find(where={descriptor.foreign_key: local_value}, order_by=descriptor.order_by, db=resolved)
+            value = target_cls.find(where={descriptor.foreign_key: local_value}, order_by=descriptor.order_by, db=resolved)
+            return self._cache_relation_result(descriptor, value)
 
         if isinstance(descriptor, ManyToMany):
             if not hasattr(self, descriptor.local_key):
@@ -375,9 +439,32 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
             links = through_cls.find(where={descriptor.from_key: local_value}, db=resolved)
             target_ids = [getattr(link, descriptor.to_key) for link in links if hasattr(link, descriptor.to_key)]
             target_cls = _resolve_model_ref(descriptor.to_ref)
-            return _fetch_many_by_ids(target_cls, descriptor.to_field, target_ids, db=resolved)
+            value = _fetch_many_by_ids(target_cls, descriptor.to_field, target_ids, db=resolved)
+            return self._cache_relation_result(descriptor, value)
 
         raise QueryError("many_related supports OneToMany and ManyToMany relations")
+
+    def _cached_relation_result(self, descriptor) -> Any:
+        cache = getattr(self, "_udom_related_cache", {})
+        if isinstance(descriptor, _Relation):
+            name = descriptor._cache_key(self.__class__)
+            return cache.get(name, _UNSET) if name else _UNSET
+        if isinstance(descriptor, ForeignKey) and descriptor.name:
+            return cache.get(descriptor.name, _UNSET)
+        return _UNSET
+
+    def _cache_relation_result(self, descriptor, value: Any) -> Any:
+        cache = self.__dict__.setdefault("_udom_related_cache", {})
+        if isinstance(descriptor, _Relation):
+            name = descriptor._cache_key(self.__class__)
+            if name:
+                cache[name] = value
+        elif isinstance(descriptor, ForeignKey) and descriptor.name:
+            cache[descriptor.name] = value
+            for name, candidate in vars(self.__class__).items():
+                if isinstance(candidate, ManyToOne) and candidate.fk_field == descriptor.name:
+                    cache[name] = value
+        return value
 
     @classmethod
     def _resolve_relation_descriptor(cls, relation: str | _Relation | ForeignKey):
