@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from typing import Any
+from typing import Any, get_type_hints
 
-from sqlalchemy import inspect as sa_inspect
+from sqlalchemy import UniqueConstraint, inspect as sa_inspect
 
 from DBDuck.core.exceptions import QueryError
 from DBDuck.udom.models.umodel import UModel as _CoreUModel
@@ -16,6 +16,23 @@ CASCADE = "CASCADE"
 SET_NULL = "SET_NULL"
 RESTRICT = "RESTRICT"
 DO_NOTHING = "DO_NOTHING"
+
+
+def _sql_on_delete(action: str | None) -> str | None:
+    """Validate and translate a public delete action to SQL syntax."""
+    if action is None:
+        return None
+    normalized = str(action).strip().upper().replace(" ", "_")
+    actions = {
+        CASCADE: "CASCADE",
+        SET_NULL: "SET NULL",
+        RESTRICT: "RESTRICT",
+        DO_NOTHING: "NO ACTION",
+        "NO_ACTION": "NO ACTION",
+    }
+    if normalized not in actions:
+        raise ValueError(f"Unsupported ForeignKey on_delete action: {action!r}")
+    return actions[normalized]
 
 
 def _clear_related_cache(instance) -> None:
@@ -87,6 +104,7 @@ class Column:
         auto: bool = False,
         nullable: bool = False,
         default: Any = _UNSET,
+        server_default: Any = _UNSET,
         unique: bool = False,
     ) -> None:
         if auto and _resolve_python_type(type_) is not int:
@@ -97,6 +115,7 @@ class Column:
         self.primary_key = bool(primary_key or self.auto)
         self.nullable = False if self.auto else bool(nullable)
         self.default = default
+        self.server_default = server_default
         self.unique = bool(unique)
         self.name: str | None = None
 
@@ -136,6 +155,30 @@ class Column:
 
     def __neg__(self) -> str:
         return f"-{self}"
+
+
+class Index:
+    """Declarative database index definition.
+
+    Fields may be strings or ``Column`` descriptors. Prefix a field with ``-``
+    for descending order.
+    """
+
+    def __init__(
+        self,
+        *fields: str | Column,
+        name: str | None = None,
+        unique: bool = False,
+        **options: Any,
+    ) -> None:
+        if not fields:
+            raise ValueError("Index requires at least one field")
+        self.fields = tuple(str(field).strip() for field in fields)
+        if any(not field or field == "-" for field in self.fields):
+            raise ValueError("Index fields must be non-empty")
+        self.name = name
+        self.unique = bool(unique)
+        self.options = options
 
 
 def _resolve_python_type(type_spec: Any) -> Any:
@@ -242,6 +285,7 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
     """UModel compatibility class with declarative Column fields."""
 
     __columns__: dict[str, Column] = {}
+    __indexes__: list[Index] = []
 
     def __init__(self, **kwargs: Any) -> None:
         for name, column in self.__columns__.items():
@@ -278,9 +322,6 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
             existing_tables = set(sa_inspect(engine).get_table_names())
         except Exception:
             return
-        if cls.get_name() in existing_tables:
-            return
-
         # A table constructed for one model has its own SQLAlchemy MetaData.
         # Build metadata for the model and its FK dependencies together so a
         # first write to a child model can create a real FK constraint.
@@ -298,12 +339,133 @@ class UModel(_CoreUModel, metaclass=_ModelMeta):
         from DBDuck.alembic_support import build_metadata_from_models
 
         metadata = build_metadata_from_models(model_classes)
+        # Reconcile existing FK targets before creating their dependants.  A
+        # payload-created parent table can otherwise make child FK creation
+        # silently fail or create an incompatible schema.
+        existing_models = [model_cls for model_cls in model_classes if model_cls.get_name() in existing_tables]
+        if existing_models:
+            cls._synchronize_declared_sql_schema(engine, metadata, existing_models)
         metadata.create_all(bind=engine, checkfirst=True)
         for model_cls in model_classes:
             table_name = model_cls.get_name()
             if table_name not in existing_tables:
                 model_cls._ensure_schema_history_table(engine)
                 model_cls._record_schema_migration(engine, operation="create_table", details={"table": table_name})
+
+    @staticmethod
+    def _synchronize_declared_sql_schema(engine, metadata, model_classes) -> None:
+        """Rebuild existing tables when their declared constraints are missing."""
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+        from sqlalchemy import PrimaryKeyConstraint
+
+        inspector = sa_inspect(engine)
+        with engine.begin() as connection:
+            context = MigrationContext.configure(
+                connection,
+                opts={"compare_type": True, "render_as_batch": connection.dialect.name == "sqlite"},
+            )
+            operations = Operations(context)
+            for model_cls in reversed(model_classes):
+                table_name = model_cls.get_name()
+                if table_name not in inspector.get_table_names():
+                    continue
+                target = metadata.tables[table_name]
+                columns = {column["name"]: column for column in inspector.get_columns(table_name)}
+                primary_key = tuple(inspector.get_pk_constraint(table_name).get("constrained_columns") or ())
+                target_primary_key = tuple(column.name for column in target.primary_key.columns)
+                unique_sets = {
+                    tuple(constraint.get("column_names") or ())
+                    for constraint in inspector.get_unique_constraints(table_name)
+                }
+                unique_sets.update(
+                    tuple(index["column_names"] or ())
+                    for index in inspector.get_indexes(table_name)
+                    if index.get("unique")
+                )
+                target_unique_sets = {
+                    tuple(column.name for column in constraint.columns)
+                    for constraint in target.constraints
+                    if isinstance(constraint, UniqueConstraint)
+                }
+                foreign_keys = {
+                    (
+                        tuple(foreign_key.get("constrained_columns") or ()),
+                        foreign_key.get("referred_table"),
+                        tuple(foreign_key.get("referred_columns") or ()),
+                        (foreign_key.get("options") or {}).get("ondelete"),
+                    )
+                    for foreign_key in inspector.get_foreign_keys(table_name)
+                }
+                target_foreign_keys = {
+                    (
+                        tuple(constraint.column_keys),
+                        constraint.referred_table,
+                        tuple(constraint.elements[0].target_fullname.rsplit(".", 1)[-1:]),
+                        constraint.ondelete,
+                    )
+                    for constraint in target.foreign_key_constraints
+                }
+                nullable_changes = [
+                    column.name
+                    for column in target.columns
+                    if column.name in columns and columns[column.name]["nullable"] != column.nullable
+                ]
+                missing_unique = target_unique_sets - unique_sets
+                missing_foreign_keys = target_foreign_keys - foreign_keys
+                needs_primary_key = primary_key != target_primary_key
+                existing_index_names = {index.get("name") for index in inspector.get_indexes(table_name)}
+                missing_indexes = [
+                    index
+                    for index in target.indexes
+                    if index.name not in existing_index_names
+                ]
+                if not (
+                    nullable_changes
+                    or missing_unique
+                    or missing_foreign_keys
+                    or needs_primary_key
+                    or missing_indexes
+                ):
+                    continue
+
+                table_args = ()
+                if needs_primary_key and target_primary_key:
+                    table_args = (PrimaryKeyConstraint(*target_primary_key),)
+                with operations.batch_alter_table(
+                    table_name,
+                    recreate="always",
+                    table_args=table_args,
+                ) as batch:
+                    for column_name in nullable_changes:
+                        batch.alter_column(
+                            column_name,
+                            nullable=target.columns[column_name].nullable,
+                            existing_nullable=columns[column_name]["nullable"],
+                            existing_type=columns[column_name]["type"],
+                        )
+                    for index, column_names in enumerate(sorted(missing_unique)):
+                        batch.create_unique_constraint(
+                            f"uq_{table_name}_{'_'.join(column_names)}_{index}",
+                            list(column_names),
+                        )
+                    for index, (local_columns, referred_table, referred_columns, ondelete) in enumerate(
+                        sorted(missing_foreign_keys)
+                    ):
+                        batch.create_foreign_key(
+                            f"fk_{table_name}_{'_'.join(local_columns)}_{index}",
+                            referred_table,
+                            list(local_columns),
+                            list(referred_columns),
+                            ondelete=ondelete,
+                        )
+                for index in missing_indexes:
+                    operations.create_index(
+                        index.name,
+                        table_name,
+                        [column.name for column in index.columns],
+                        unique=index.unique,
+                    )
 
     @classmethod
     def pk_field(cls) -> str | None:
@@ -493,10 +655,13 @@ class ForeignKey(Column):
         nullable: bool = False,
         default: Any = _UNSET,
     ) -> None:
-        super().__init__(Integer, nullable=nullable, default=default)
+        sql_on_delete = _sql_on_delete(on_delete)
+        if sql_on_delete == "SET NULL" and not nullable:
+            raise ValueError("ForeignKey(on_delete=SET_NULL) requires nullable=True")
+        super().__init__(_foreign_key_type(to, to_field), nullable=nullable, default=default)
         self.to = to
         self.to_field = to_field
-        self.on_delete = on_delete
+        self.on_delete = sql_on_delete
 
     def __set__(self, instance, value: Any) -> None:
         _clear_related_cache(instance)
@@ -511,6 +676,17 @@ class ForeignKey(Column):
             instance.__dict__[self.name] = getattr(value, self.to_field)
             return
         instance.__dict__[self.name] = value
+
+
+def _foreign_key_type(model: type[UModel], field_name: str) -> Any:
+    """Resolve the local field type from the referenced model field."""
+    descriptor = getattr(model, "__columns__", {}).get(field_name)
+    if isinstance(descriptor, Column):
+        return descriptor.type_
+    try:
+        return get_type_hints(model).get(field_name, Integer)
+    except (NameError, TypeError):
+        return getattr(model, "__annotations__", {}).get(field_name, Integer)
 
 
 # Django-style aliases
@@ -747,6 +923,7 @@ __all__ = [
     "ForeignKey",
     "Integer",
     "IntegerField",
+    "Index",
     "JSONField",
     "ManyToMany",
     "ManyToOne",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import builtins
 import re
+import threading
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -69,6 +70,8 @@ class SQLAlchemyAdapter(BaseAdapter):
         self._column_type_cache: dict[str, dict[str, str]] = {}
         self._metadata = MetaData()
         self._table_cache: dict[str, Table] = {}
+        self._closed = False
+        self._close_lock = threading.Lock()
 
     def _quote(self, name: str) -> str:
         raise NotImplementedError
@@ -694,8 +697,16 @@ class SQLAlchemyAdapter(BaseAdapter):
         where: Mapping[str, Any] | str | None = None,
         order_by: str | None = None,
         limit: int | None = None,
+        projection: Sequence[str] | None = None,
     ) -> Any:
-        return self._find_with_paging(entity, where=where, order_by=order_by, limit=limit, offset=None)
+        return self._find_with_paging(
+            entity,
+            where=where,
+            order_by=order_by,
+            limit=limit,
+            offset=None,
+            projection=projection,
+        )
 
     def _find_with_paging(
         self,
@@ -705,11 +716,16 @@ class SQLAlchemyAdapter(BaseAdapter):
         order_by: str | None = None,
         limit: int | None = None,
         offset: int | None = None,
+        projection: Sequence[str] | None = None,
     ) -> Any:
         entity = self._validate_identifier(entity)
         table = self._get_table(entity)
         where_expr, params = self._build_where_expression(entity, table, where)
-        stmt = select(table)
+        if projection:
+            selected_columns = [self._resolve_column(table, field) for field in projection]
+            stmt = select(*selected_columns)
+        else:
+            stmt = select(table)
         if where_expr is not None:
             stmt = stmt.where(where_expr)
         if order_by:
@@ -734,8 +750,16 @@ class SQLAlchemyAdapter(BaseAdapter):
         order_by: str | None = None,
         limit: int,
         offset: int,
+        projection: Sequence[str] | None = None,
     ) -> Any:
-        return self._find_with_paging(entity, where=where, order_by=order_by, limit=limit, offset=offset)
+        return self._find_with_paging(
+            entity,
+            where=where,
+            order_by=order_by,
+            limit=limit,
+            offset=offset,
+            projection=projection,
+        )
 
     def delete(self, entity: str, where: Mapping[str, Any] | str) -> Any:
         entity = self._validate_identifier(entity)
@@ -1086,11 +1110,18 @@ class SQLAlchemyAdapter(BaseAdapter):
         return self.run_native("SELECT 1")
 
     def close(self) -> None:
-        self._conn_manager.dispose_engine(
-            self.url,
-            engine=self.engine,
-            isolated=self._isolated_in_memory,
-        )
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            self._tx.close()
+        finally:
+            self._conn_manager.dispose_engine(
+                self.url,
+                engine=self.engine,
+                isolated=self._isolated_in_memory,
+            )
 
     def create_view(self, name: str, select_query: str, *, replace: bool = False) -> Any:
         """Create a SQL view. Admin/internal use only."""

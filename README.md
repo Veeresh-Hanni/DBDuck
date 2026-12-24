@@ -61,6 +61,34 @@ pip install dbduck[all]      # Everything
 
 ## Quick start
 
+### Native database shells
+
+Use `dbduck dbshell` to open the native shell selected from `DATABASE_URL`.
+The command works from PowerShell, Command Prompt, macOS, and Linux:
+
+```bash
+DATABASE_URL=postgresql+psycopg2://user:password@localhost:5432/app dbduck dbshell
+DATABASE_URL=mysql+pymysql://root:password@localhost:3306/app dbduck dbshell
+DATABASE_URL=mongodb://localhost:27017/app dbduck dbshell
+DATABASE_URL=sqlite:///app.db dbduck dbshell
+
+# PowerShell
+$env:DATABASE_URL = "******localhost:5432/app"; dbduck dbshell
+
+# Windows Command Prompt
+set DATABASE_URL=******localhost:5432/app && dbduck dbshell
+```
+
+DBDuck launches `psql`, `mysql`, `mongosh`, or `sqlite3` without a shell wrapper.
+On SQL Server it launches `sqlcmd`. Install the corresponding native client and
+ensure it is on `PATH`; DBDuck does not bundle database client executables.
+Pass native options after `--`, for example `dbduck dbshell -- --no-psqlrc`.
+
+The interactive `dbduck shell` limits `FIND` results to 1,000 rows by default,
+which prevents accidental large scans from blocking the terminal. Configure it
+with `dbduck shell --max-rows 250` or `DBDUCK_CLI_MAX_ROWS`; use `0` only when
+an unbounded result is intentional.
+
 ### SQLite
 ```python
 from DBDuck import UDOM

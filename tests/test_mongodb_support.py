@@ -34,7 +34,7 @@ class _FakeCollection:
         self.docs = []
         self.created_indexes = []
 
-    def find(self, where, session=None):
+    def find(self, where, projection=None, session=None):
         def _match(doc, clause):
             if not clause:
                 return True
@@ -194,6 +194,9 @@ class _FakeClient:
         self.sessions.append(s)
         return s
 
+    def close(self):
+        return None
+
 
 def _install_fake_mongo(db: UDOM):
     fake_client = _FakeClient()
@@ -334,6 +337,17 @@ def test_mongodb_transaction_error_is_mapped() -> None:
     _install_fake_mongo(db)
     with pytest.raises(TransactionError):
         db.commit()
+
+
+def test_mongodb_close_aborts_active_transaction_and_is_idempotent() -> None:
+    db = UDOM(db_type="nosql", db_instance="mongodb", url="mongodb://localhost:27017/udom")
+    client = _install_fake_mongo(db)
+    db.adapter._client_acquired = True
+    db.begin()
+    db.close()
+    db.close()
+    assert client.sessions[-1].aborted is True
+    assert client.sessions[-1].ended is True
 
 
 def test_mongodb_retry_transient_error(monkeypatch) -> None:

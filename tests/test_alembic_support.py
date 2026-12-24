@@ -10,6 +10,7 @@ from DBDuck.alembic_support import (
     migration_context_options,
 )
 from DBDuck.models import (
+    CASCADE,
     Column,
     DateTimeField,
     ForeignKey,
@@ -54,6 +55,19 @@ def test_alembic_metadata_compiles_for_all_supported_sql_dialects() -> None:
         for table_name in ("alembic_customers", "alembic_orders"):
             ddl = str(CreateTable(metadata.tables[table_name]).compile(dialect=dialect))
             assert "CREATE TABLE" in ddl
+
+
+def test_foreign_key_delete_action_is_preserved_in_metadata() -> None:
+    class CascadeOrder(UModel):
+        class Meta:
+            db_table = "cascade_orders"
+
+        id = Column(Integer, primary_key=True)
+        customer_id = ForeignKey(AlembicCustomer, on_delete=CASCADE)
+
+    metadata = build_metadata_from_models([AlembicCustomer, CascadeOrder])
+    foreign_key = next(iter(metadata.tables["cascade_orders"].foreign_keys))
+    assert foreign_key.ondelete == "CASCADE"
 
 
 def test_alembic_metadata_uses_backend_safe_string_lengths_and_datetime() -> None:

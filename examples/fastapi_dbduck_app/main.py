@@ -21,7 +21,7 @@ class Order(UModel):
     __entity__ = "Orders"
     __strict__ = True
     __sensitive_fields__ = []
-    id = Column(Integer, nullable=True)
+    id = Column(Integer, primary_key=True, auto=True)
     order_id = Column(Integer, unique=True)
     customer = Column(String)
     paid = Column(Boolean, default=False)
@@ -132,6 +132,7 @@ def _db(request: Request) -> UDOM:
 def health(request: Request):
     try:
         ping = _db(request).ping()
+        
         return {"status": "ok", "db": "connected", "ping": ping}
     except DatabaseError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc

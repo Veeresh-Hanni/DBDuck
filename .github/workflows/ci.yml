@@ -5,6 +5,7 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -119,24 +120,95 @@ jobs:
       - name: Install package and SQL drivers
         run: |
           python -m pip install --upgrade pip
-          python -m pip install ".[dev,mysql,postgres]"
+          python -m pip install ".[dev,mysql,postgres]" "pymysql[rsa]>=1.1,<2" "psycopg2-binary>=2.9,<3"
+          python -m pip freeze
 
       - name: Run MySQL integration tests
         if: matrix.backend == 'mysql'
         env:
           RUN_MYSQL_INTEGRATION: "1"
           MYSQL_TEST_URL: mysql+pymysql://dbduck:dbduck@127.0.0.1:3306/dbduck_test
-        run: python -m pytest -q tests/integration/test_sql_migrations_integration.py tests/integration/test_live_sql_backends.py
+        run: python -m pytest -q tests/integration/test_sql_migrations_integration.py tests/integration/test_live_sql_backends.py tests/integration/test_sql_backends_integration.py
 
       - name: Run PostgreSQL integration tests
         if: matrix.backend == 'postgres'
         env:
           RUN_POSTGRES_INTEGRATION: "1"
           POSTGRES_TEST_URL: postgresql+psycopg2://dbduck:dbduck@127.0.0.1:5432/dbduck_test
-        run: python -m pytest -q tests/integration/test_sql_migrations_integration.py tests/integration/test_live_sql_backends.py
+        run: python -m pytest -q tests/integration/test_sql_migrations_integration.py tests/integration/test_live_sql_backends.py tests/integration/test_sql_backends_integration.py
+
+  mssql-integration:
+    name: Live SQL Server integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: CiOnly_TestPass123
+        ports:
+          - 1433:1433
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ODBC and Python drivers
+        run: |
+          curl -fsSLo packages-microsoft-prod.deb https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
+          sudo dpkg -i packages-microsoft-prod.deb
+          sudo apt-get update
+          sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18
+          dpkg-query -W msodbcsql18
+          python -m pip install ".[dev,mssql]" "pyodbc>=5,<6"
+          python -m pip freeze
+      - name: Create test database once SQL Server is ready
+        run: |
+          for i in {1..45}; do
+            if docker exec "${{ job.services.mssql.id }}" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P CiOnly_TestPass123 -C -l 2 -b -Q "SELECT @@VERSION"; then break; fi
+            sleep 2
+          done
+          docker exec "${{ job.services.mssql.id }}" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P CiOnly_TestPass123 -C -l 90 -b \
+            -Q "CREATE DATABASE dbduck_test"
+      - name: Run SQL Server tests
+        env:
+          RUN_MSSQL_INTEGRATION: "1"
+          MSSQL_TEST_URL: mssql+pyodbc://sa:CiOnly_TestPass123@127.0.0.1:1433/dbduck_test?driver=ODBC+Driver+18+for+SQL+Server&TrustServerCertificate=yes
+        run: python -m pytest -q tests/integration/test_sql_backends_integration.py tests/integration/test_sql_migrations_integration.py -k mssql
+
+  mongo-integration:
+    name: Live MongoDB integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start a single-node replica set
+        run: |
+          docker run -d --name mongo -p 127.0.0.1:27017:27017 mongo:7.0 --replSet rs0 --bind_ip_all
+          for i in {1..60}; do
+            if docker exec mongo mongosh --quiet --eval 'db.adminCommand({ping: 1})' >/dev/null; then break; fi
+            sleep 1
+          done
+          docker exec mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          docker exec mongo mongosh --quiet --eval 'assert.soon(() => db.hello().isWritablePrimary); print(db.version())'
+      - name: Run MongoDB tests including transaction rollback
+        env:
+          RUN_MONGO_INTEGRATION: "1"
+          RUN_MONGO_TX_INTEGRATION: "1"
+          MONGO_TEST_URL: mongodb://localhost:27017/udom_test?replicaSet=rs0
+        run: |
+          python -m pip install ".[dev,mongo]" "pymongo>=4,<5"
+          python -m pip freeze
+          python -m pytest -q tests/integration/test_mongo_integration.py
 
   package:
     name: Package
+    needs: [tests, sql-integration, mssql-integration, mongo-integration, security]
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -151,8 +223,26 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
+      - name: Verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          package_version="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          test "${GITHUB_REF_NAME}" = "v${package_version}" || {
+            echo "Tag ${GITHUB_REF_NAME} does not match pyproject.toml version ${package_version}" >&2
+            exit 1
+          }
+
       - name: Build and validate distributions
         run: |
           python -m pip install --upgrade build twine
           python -m build
           python -m twine check dist/*
+
+      - name: Upload distributions
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-distributions
+          path: dist/*
+          if-no-files-found: error

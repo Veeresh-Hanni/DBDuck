@@ -72,3 +72,44 @@ async def test_async_find_page() -> None:
         assert len(page["items"]) == 2
     finally:
         await db.close()
+
+def test_async_udom_matches_public_udom_parameters() -> None:
+    import inspect
+
+    from DBDuck.udom.udom import UDOM
+
+    for name, method in inspect.getmembers(UDOM, inspect.isfunction):
+        if name.startswith("_"):
+            continue
+        async_method = getattr(AsyncUDOM, name)
+        assert inspect.signature(async_method).parameters == inspect.signature(method).parameters, name
+        if name not in {"table", "transaction"}:
+            assert inspect.iscoroutinefunction(async_method), name
+
+
+@pytest.mark.asyncio
+async def test_async_query_builder_and_projection() -> None:
+    async with AsyncUDOM(db_instance="sqlite", url=_async_sqlite_url()) as db:
+        users = db.table("users")
+        await users.create_many([{"id": 1, "name": "Alice"}, {"id": 2, "name": "Bob"}])
+        selected = users.clone().where(id=2).select("name")
+        assert await selected.first() == {"name": "Bob"}
+        assert await users.count() == 2
+        assert await db.find("users", where={"id": 1}, projection=["name"]) == [{"name": "Alice"}]
+
+
+@pytest.mark.asyncio
+async def test_async_model_crud() -> None:
+    from DBDuck.models import UModel
+
+    class Note(UModel):
+        id: int
+        title: str
+
+    async with AsyncUDOM(db_instance="sqlite", url=_async_sqlite_url()) as db:
+        note = Note(id=1, title="draft")
+        await db.usave(note)
+        await db.uupdate(note, {"title": "published"}, where={"id": 1})
+        assert (await db.ufind(note, where={"id": 1}))[0]["title"] == "published"
+        await db.udelete(note, where={"id": 1})
+        assert await db.ufind(note) == []

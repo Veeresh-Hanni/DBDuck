@@ -29,6 +29,8 @@ class NoSQLAdapter(BaseAdapter):
         self._retry_backoff_ms = max(0, int(options.get("retry_backoff_ms", 100)))
         self._client = None
         self._db = None
+        self._client_acquired = False
+        self._closed = False
         self._local = threading.local()
         self._logger = get_logger(options.get("log_level"))
         self._conn_manager = MongoConnectionManager()
@@ -61,8 +63,19 @@ class NoSQLAdapter(BaseAdapter):
             if "find" in query:
                 collection = query["find"]
                 where = query.get("where", {})
+                projection = query.get("projection")
+                mongo_projection = (
+                    {field: 1 for field in projection}
+                    if projection
+                    else None
+                )
+                def execute_find():
+                    if mongo_projection is not None:
+                        return self._db[collection].find(where, mongo_projection, session=session)
+                    return self._db[collection].find(where, session=session)
+
                 cursor = self._run_with_retry(
-                    lambda: self._db[collection].find(where, session=session),
+                    execute_find,
                     operation="find",
                     entity=collection,
                 )
@@ -184,8 +197,16 @@ class NoSQLAdapter(BaseAdapter):
         where: Mapping[str, Any] | str | None = None,
         order_by: str | None = None,
         limit: int | None = None,
+        projection: list[str] | tuple[str, ...] | None = None,
     ) -> Any:
-        return self.paginate(entity, where=where, order_by=order_by, limit=limit, offset=0)
+        return self.paginate(
+            entity,
+            where=where,
+            order_by=order_by,
+            limit=limit,
+            offset=0,
+            projection=projection,
+        )
 
     def paginate(
         self,
@@ -195,6 +216,7 @@ class NoSQLAdapter(BaseAdapter):
         order_by: str | None = None,
         limit: int | None = None,
         offset: int = 0,
+        projection: list[str] | tuple[str, ...] | None = None,
     ) -> Any:
         native_where = self._normalize_where(where)
         mongo_sort = self._parse_order_by(order_by) if order_by else None
@@ -210,6 +232,7 @@ class NoSQLAdapter(BaseAdapter):
                 "order_by": mongo_sort,
                 "limit": limit,
                 "offset": offset,
+                "projection": projection,
             }
         )
 
@@ -643,10 +666,17 @@ class NoSQLAdapter(BaseAdapter):
                 connect_timeout_ms=timeout_ms,
                 server_selection_timeout_ms=timeout_ms,
             )
+            self._client_acquired = True
+            self._closed = False
             db_name = self.options.get("db_name") or self._extract_db_name(self.url) or "udom"
             self._db = self._client[db_name]
             self._db.command("ping")
         except Exception as exc:
+            if self._client_acquired:
+                self._conn_manager.close_client(self.url)
+            self._client = None
+            self._db = None
+            self._client_acquired = False
             self._log_error("connection.error", "Mongo connection failed", exc)
             raise ConnectionError(self._PUBLIC_CONNECTION_ERROR) from exc
 
@@ -677,10 +707,21 @@ class NoSQLAdapter(BaseAdapter):
         raise QueryError(f"{self.db_instance} is not implemented; only mongodb is currently supported")
 
     def close(self) -> None:
-        if self.db_instance == "mongodb":
+        if self._closed:
+            return
+        self._closed = True
+        session = self._active_session()
+        if session is not None:
+            try:
+                session.abort_transaction()
+            finally:
+                session.end_session()
+                self._local.session = None
+        if self.db_instance == "mongodb" and self._client_acquired:
             self._conn_manager.close_client(self.url)
         self._client = None
         self._db = None
+        self._client_acquired = False
 
     def ensure_indexes(self, entity: str, indexes: list[Mapping[str, Any]]) -> Any:
         if self.db_instance != "mongodb":
@@ -697,6 +738,8 @@ class NoSQLAdapter(BaseAdapter):
             if not isinstance(fields, list) or not fields:
                 raise QueryError("index.fields must be a non-empty list")
             options = dict(index.get("options", {}))
+            if index.get("name"):
+                options.setdefault("name", index["name"])
             keys = []
             for item in fields:
                 if not isinstance(item, Mapping) or "name" not in item:

@@ -936,6 +936,7 @@ class QueryBuilder:
                     order_by=self._order_by,
                     limit=self._limit_value,
                     offset=self._offset_value,
+                    projection=self._select_fields,
                 )
             else:
                 expanded = self._udom.find(
@@ -943,6 +944,7 @@ class QueryBuilder:
                     where=self._build_where(),
                     order_by=self._order_by,
                     limit=self._offset_value + self._limit_value,
+                    projection=self._select_fields,
                 )
                 results = expanded[self._offset_value : self._offset_value + self._limit_value] if isinstance(expanded, list) else expanded
         else:
@@ -951,6 +953,7 @@ class QueryBuilder:
                 where=self._build_where(),
                 order_by=self._order_by,
                 limit=self._limit_value,
+                projection=self._select_fields,
             )
         if isinstance(results, list):
             return self._apply_projection(results)
@@ -973,6 +976,7 @@ class QueryBuilder:
                 where=self._build_where(),
                 order_by=self._order_by,
                 limit=1,
+                projection=self._select_fields,
             )
         if isinstance(results, list) and results:
             row = results[0]

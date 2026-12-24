@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import types
+from contextvars import ContextVar
 from collections.abc import Mapping
 from datetime import date, datetime, time
 from typing import Any, TypeVar, Union, get_args, get_origin, get_type_hints
@@ -57,6 +58,7 @@ class UModel:
     """
 
     _udom = None
+    _bindings: ContextVar[dict[type, Any]] = ContextVar("dbduck_model_bindings", default={})
     __strict__ = True
     __indexes__: list[Mapping[str, Any]] = []
     __sensitive_fields__: list[str] | tuple[str, ...] | None = None
@@ -81,7 +83,9 @@ class UModel:
     @classmethod
     def bind(cls, db) -> type[UModel]:
         """Bind a UDOM instance to this model class."""
-        cls._udom = db
+        bindings = dict(UModel._bindings.get())
+        bindings[cls] = db
+        UModel._bindings.set(bindings)
         return cls
 
     def using(self, db) -> UModel:
@@ -98,6 +102,7 @@ class UModel:
             hints = get_type_hints(base, include_extras=False)
             merged.update(hints)
         merged.pop("_udom", None)
+        merged.pop("_bindings", None)
         # Internal/class configuration fields are not model payload columns.
         return {k: v for k, v in merged.items() if not (k.startswith("__") and k.endswith("__"))}
 
@@ -204,7 +209,11 @@ class UModel:
 
     @classmethod
     def _resolve_db(cls, db=None):
-        target = db if db is not None else cls._udom
+        if db is not None:
+            target = db
+        else:
+            bindings = UModel._bindings.get()
+            target = next((bindings.get(base) for base in cls.mro() if base in bindings), None)
         if target is None:
             raise QueryError("No UDOM instance bound. Use Model.bind(db) or pass db=...")
         return target
@@ -231,7 +240,10 @@ class UModel:
         return ModelQueryBuilder(cls, resolved)
 
     def _resolve_instance_db(self, db=None):
-        target = db if db is not None else getattr(self, "_udom", None) or self.__class__._udom
+        target = db if db is not None else getattr(self, "_udom", None)
+        if target is None:
+            bindings = UModel._bindings.get()
+            target = next((bindings.get(base) for base in self.__class__.mro() if base in bindings), None)
         if target is None:
             raise QueryError("No UDOM instance bound. Use model.using(db), Model.bind(db), or pass db=...")
         return target
@@ -396,13 +408,35 @@ class UModel:
 
     @classmethod
     def ensure_indexes(cls, db=None):
-        """Create/ensure indexes declared via __indexes__ for NoSQL backends."""
+        """Create/ensure indexes declared via ``Index`` definitions."""
         resolved = cls._resolve_db(db)
         indexes = getattr(cls, "__indexes__", None)
         if not indexes:
             raise QueryError(f"Model {cls.__name__} has no __indexes__ definitions")
+        if getattr(resolved, "db_type", None) == "sql":
+            # SQL indexes are part of the model's SQLAlchemy table metadata;
+            # migrate() creates any missing indexes on an existing table.
+            return cls.migrate(db=resolved)
         if hasattr(resolved, "ensure_indexes"):
-            return resolved.ensure_indexes(cls.get_name(), list(indexes))
+            serialized = []
+            for index in indexes:
+                if isinstance(index, Mapping):
+                    serialized.append(index)
+                    continue
+                serialized.append(
+                    {
+                        "fields": [
+                            {
+                                "name": field.lstrip("-"),
+                                "order": "desc" if field.startswith("-") else "asc",
+                            }
+                            for field in index.fields
+                        ],
+                        "name": index.name,
+                        "options": {**index.options, "unique": index.unique},
+                    }
+                )
+            return resolved.ensure_indexes(cls.get_name(), serialized)
         raise QueryError("Bound UDOM instance does not support ensure_indexes")
 
     @classmethod
@@ -1255,4 +1289,3 @@ class ModelQueryBuilder(Generic[TModel]):
     def __repr__(self) -> str:
         """Return string representation."""
         return f"ModelQueryBuilder({self._model_cls.__name__}, {self._builder!r})"
-

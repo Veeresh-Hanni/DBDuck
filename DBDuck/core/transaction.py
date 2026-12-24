@@ -62,6 +62,23 @@ class TransactionManager:
         """Return current thread-local transactional connection if present."""
         return getattr(self._local, "connection", None)
 
+    def close(self) -> None:
+        """Rollback and release any transaction owned by the current thread."""
+        tx = getattr(self._local, "transaction", None)
+        conn = getattr(self._local, "connection", None)
+        if tx is None and conn is None:
+            return
+        try:
+            if tx is not None:
+                tx.rollback()
+        except Exception as exc:
+            raise TransactionError("Rollback failed while closing transaction") from exc
+        finally:
+            if conn is not None:
+                conn.close()
+            self._local.connection = None
+            self._local.transaction = None
+
     @contextmanager
     def transaction(self) -> Iterator[Connection]:
         """Context manager for begin/commit/rollback flow."""

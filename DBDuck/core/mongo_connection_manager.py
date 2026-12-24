@@ -22,6 +22,7 @@ class MongoConnectionManager:
                 if cls._instance is None:
                     cls._instance = super().__new__(cls)
                     cls._instance._clients = {}
+                    cls._instance._client_refcounts = {}
                     cls._instance._lock = threading.RLock()
                     cls._instance._logger = get_logger()
         return cls._instance
@@ -38,6 +39,7 @@ class MongoConnectionManager:
         with self._lock:
             client = self._clients.get(url)
             if client is not None:
+                self._client_refcounts[url] += 1
                 return client
             try:
                 from pymongo import MongoClient
@@ -52,6 +54,7 @@ class MongoConnectionManager:
                     serverSelectionTimeoutMS=server_selection_timeout_ms,
                 )
                 self._clients[url] = client
+                self._client_refcounts[url] = 1
                 log_event(
                     self._logger,
                     20,
@@ -64,11 +67,18 @@ class MongoConnectionManager:
                 raise ConnectionError(f"Failed to create Mongo client for URL {url!r}") from exc
 
     def close_client(self, url: str) -> None:
-        """Close one cached Mongo client."""
+        """Release one adapter's reference to a cached Mongo client."""
         with self._lock:
-            client = self._clients.pop(url, None)
-            if client is not None:
-                client.close()
+            client = self._clients.get(url)
+            if client is None:
+                return
+            references = self._client_refcounts.get(url, 0)
+            if references > 1:
+                self._client_refcounts[url] = references - 1
+                return
+            self._clients.pop(url, None)
+            self._client_refcounts.pop(url, None)
+            client.close()
 
     def close_all(self) -> None:
         """Close all cached Mongo clients."""
@@ -76,3 +86,4 @@ class MongoConnectionManager:
             for client in self._clients.values():
                 client.close()
             self._clients.clear()
+            self._client_refcounts.clear()

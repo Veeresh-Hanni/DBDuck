@@ -16,11 +16,13 @@ from sqlalchemy import Float as SAFloat
 from sqlalchemy import ForeignKey as SAForeignKey
 from sqlalchemy import Integer as SAInteger
 from sqlalchemy import MetaData, Table
+from sqlalchemy import PrimaryKeyConstraint, UniqueConstraint
 from sqlalchemy import String as SAString
 from sqlalchemy import Text as SAText
 from sqlalchemy import text as sa_text
 
 from DBDuck.models import _UNSET as DBDuckUnset
+from DBDuck.models import _sql_on_delete
 from DBDuck.models import Column as DBDuckColumn
 from DBDuck.models import ForeignKey as DBDuckForeignKey
 from DBDuck.udom.models.umodel import UModel
@@ -168,22 +170,31 @@ def _column_from_descriptor(name: str, descriptor: DBDuckColumn) -> SAColumn:
         "unique": bool(descriptor.unique),
         "autoincrement": bool(getattr(descriptor, "auto", False)),
     }
-    server_default = _server_default_for(getattr(descriptor, "default", DBDuckUnset), descriptor.type_)
-    if server_default is not None:
-        kwargs["server_default"] = server_default
+    declared_server_default = getattr(descriptor, "server_default", DBDuckUnset)
+    if declared_server_default is not DBDuckUnset:
+        if isinstance(declared_server_default, str):
+            kwargs["server_default"] = sa_text(declared_server_default)
+        else:
+            kwargs["server_default"] = declared_server_default
+    else:
+        server_default = _server_default_for(getattr(descriptor, "default", DBDuckUnset), descriptor.type_)
+        if server_default is not None:
+            kwargs["server_default"] = server_default
     if isinstance(descriptor, DBDuckForeignKey):
         target = descriptor.to.get_name()
         kwargs["nullable"] = bool(descriptor.nullable)
         return SAColumn(
             name,
             _sa_type_for(descriptor.type_),
-            SAForeignKey(f"{target}.{descriptor.to_field}"),
+            SAForeignKey(f"{target}.{descriptor.to_field}", ondelete=_sql_on_delete(descriptor.on_delete)),
             **kwargs,
         )
     return SAColumn(name, _sa_type_for(descriptor.type_), **kwargs)
 
 
 def _index_columns_from_spec(spec: Any) -> tuple[str, ...]:
+    if hasattr(spec, "fields"):
+        return tuple(str(item).strip().lstrip("-") for item in spec.fields)
     if isinstance(spec, Mapping):
         fields = spec.get("fields")
         if not isinstance(fields, (list, tuple)) or not fields:
@@ -227,7 +238,17 @@ def build_metadata_from_models(model_classes: Iterable[type[UModel]]) -> MetaDat
         index_specs = getattr(model_cls, "__indexes__", []) or []
         for spec in index_specs:
             columns = _index_columns_from_spec(spec)
-            index_name = f"ix_{table_name}_" + "_".join(columns)
-            sa.Index(index_name, *[table.c[col] for col in columns])
+            index_name = getattr(spec, "name", None) or f"ix_{table_name}_" + "_".join(columns)
+            directions = getattr(spec, "fields", columns)
+            index = sa.Index(
+                index_name,
+                *[
+                    table.c[str(field).lstrip("-")].desc()
+                    if str(field).startswith("-")
+                    else table.c[str(field)]
+                    for field in directions
+                ],
+                unique=bool(getattr(spec, "unique", False)),
+            )
 
     return metadata

@@ -269,6 +269,7 @@ class UDOM:
         where: Mapping[str, Any] | str | None = None,
         order_by: str | None = None,
         limit: int | None = None,
+        projection: list[str] | tuple[str, ...] | None = None,
     ) -> Any:
         entity_name = SchemaValidator.validate_entity(self._normalize_entity(entity))
         self._enforce_rate_limit("find", entity=entity_name, caller_id=self._current_caller_id())
@@ -280,7 +281,13 @@ class UDOM:
         if self.db_type in {"sql", "nosql"}:
             log_event(self.logger, 20, "Find request", event="query.find", db=self.db_instance, entity=entity_name)
             try:
-                return self.adapter.find(entity_name, where=where, order_by=order_by, limit=limit)
+                return self.adapter.find(
+                    entity_name,
+                    where=where,
+                    order_by=order_by,
+                    limit=limit,
+                    projection=projection,
+                )
             except QueryError as exc:
                 self._audit_security_error("find", entity_name, {"where": where, "order_by": order_by, "limit": limit}, exc)
                 raise

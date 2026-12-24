@@ -32,7 +32,7 @@ def main() -> None:
     print("count_ok:", db.count("events", where={"ok": True}))
     print("page_1:", db.find_page("events", page=1, page_size=2, where={"ok": True}))
     print("delete_result:", db.delete("events", where={"type": "logout"}))
-    print("final_rows:", db.find("events", order_by="type ASC"))
+    print("final_rows:", db.find("events", order_by="type"))
 
 
 if __name__ == "__main__":

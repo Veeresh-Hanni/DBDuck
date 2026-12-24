@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess  # nosec B404
 import sys
 import time
@@ -12,10 +13,12 @@ import traceback
 from importlib import resources
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from colorama import Fore, Style
 from colorama import init as colorama_init
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import SQLAlchemyError
 
 from DBDuck import UDOM, __version__
@@ -23,8 +26,9 @@ from DBDuck.core.adapter_router import AdapterRouter
 from DBDuck.core.exceptions import ConnectionError, QueryError, TransactionError
 
 _HISTORY_FILE = Path.home() / ".dbduck_history"
+_DEFAULT_CLI_MAX_ROWS = 1000
 _SUPPORTED_BACKENDS = {
-    "sql": ["sqlite", "mysql", "postgresql", "mssql", "sqlserver"],
+    "sql": ["sqlite", "mysql", "postgres", "postgresql", "mssql", "sqlserver"],
     "nosql": ["mongodb", "mongo"],
     "graph": ["neo4j"],
     "vector": ["qdrant"],
@@ -32,6 +36,16 @@ _SUPPORTED_BACKENDS = {
 }
 
 colorama_init()
+
+
+def _configured_cli_max_rows() -> int:
+    value = os.getenv("DBDUCK_CLI_MAX_ROWS")
+    if value is None:
+        return _DEFAULT_CLI_MAX_ROWS
+    try:
+        return int(value)
+    except ValueError:
+        return _DEFAULT_CLI_MAX_ROWS
 
 
 def _color(text: str, color: str) -> str:
@@ -114,7 +128,8 @@ def _ensure_project_migration_workspace(project_dir: Path) -> Path:
 
 
 def _resolve_database_url() -> str:
-    url = os.getenv("DATABASE_URL") or os.getenv("DBDUCK_DATABASE_URL")
+    # Prefer DBDuck's explicit variable when both are set, matching migrations.
+    url = os.getenv("DBDUCK_DATABASE_URL") or os.getenv("DATABASE_URL")
     if not url:
         raise SystemExit("DATABASE_URL or DBDUCK_DATABASE_URL is required")
     return url
@@ -135,6 +150,24 @@ def _build_parser() -> argparse.ArgumentParser:
         "--debug-errors",
         action="store_true",
         help="Print the real exception and traceback for failed shell commands",
+    )
+    shell.add_argument(
+        "--max-rows",
+        type=int,
+        default=_configured_cli_max_rows(),
+        help=f"Maximum rows returned by FIND (default: {_DEFAULT_CLI_MAX_ROWS}; 0 disables the cap)",
+    )
+
+    dbshell = subparsers.add_parser(
+        "dbshell",
+        help="Open the native database shell for DBDUCK_DATABASE_URL or DATABASE_URL",
+    )
+    dbshell.add_argument("--type", dest="db_type")
+    dbshell.add_argument("--instance", dest="db_instance")
+    dbshell.add_argument(
+        "native_args",
+        nargs=argparse.REMAINDER,
+        help="Arguments passed to the native shell after `--`",
     )
 
     inspect_cmd = subparsers.add_parser("inspect", help="Inspect an entity schema or structure")
@@ -193,9 +226,111 @@ def _make_db(args: argparse.Namespace) -> UDOM:
     return UDOM(db_type=db_type, db_instance=db_instance, url=url, log_level=log_level)
 
 
+def _native_shell_command(
+    url: str,
+    db_type: str | None,
+    db_instance: str | None,
+    native_args: list[str] | None = None,
+) -> tuple[list[str], dict[str, str]]:
+    """Build a native database-shell command from a DBDuck database URL."""
+    resolved_type, resolved_instance = _resolve_backend_inputs(url, db_type, db_instance)
+    extra_args = list(native_args or [])
+    if extra_args and extra_args[0] == "--":
+        extra_args.pop(0)
+
+    if resolved_type == "nosql" and resolved_instance == "mongodb":
+        return ["mongosh", url, *extra_args], {}
+
+    if resolved_type != "sql":
+        raise QueryError("dbshell is supported for SQL and MongoDB backends only")
+
+    if resolved_instance == "sqlite":
+        database = make_url(url).database
+        if not database:
+            raise QueryError("SQLite DATABASE_URL must include a database path")
+        if database == ":memory:":
+            raise QueryError("Cannot open sqlite3 for an in-memory DATABASE_URL")
+        database_path = Path(unquote(database))
+        return ["sqlite3", str(database_path), *extra_args], {}
+
+    parsed = urlsplit(url)
+    username = unquote(parsed.username or "")
+    password = unquote(parsed.password or "")
+    host = parsed.hostname or "localhost"
+    port = str(parsed.port) if parsed.port is not None else None
+    database = unquote(parsed.path.lstrip("/"))
+    env: dict[str, str] = {}
+
+    if resolved_instance == "postgres":
+        command = ["psql"]
+        if host:
+            command.extend(["--host", host])
+        if port:
+            command.extend(["--port", port])
+        if username:
+            command.extend(["--username", username])
+        if database:
+            command.extend(["--dbname", database])
+        if password:
+            env["PGPASSWORD"] = password
+        return [*command, *extra_args], env
+
+    if resolved_instance == "mysql":
+        command = ["mysql"]
+        if host:
+            command.extend(["--host", host])
+        if port:
+            command.extend(["--port", port])
+        if username:
+            command.extend(["--user", username])
+        if database:
+            command.append(database)
+        if password:
+            env["MYSQL_PWD"] = password
+        return [*command, *extra_args], env
+
+    if resolved_instance == "mssql":
+        command = ["sqlcmd"]
+        if host:
+            server = f"{host},{port}" if port else host
+            command.extend(["-S", server])
+        if database:
+            command.extend(["-d", database])
+        if username:
+            command.extend(["-U", username])
+            if password:
+                env["SQLCMDPASSWORD"] = password
+        return [*command, *extra_args], env
+
+    raise QueryError(f"No native database shell is configured for {resolved_instance or url}")
+
+
+def _cmd_dbshell(args: argparse.Namespace) -> int:
+    url = _resolve_database_url()
+    command, shell_env = _native_shell_command(
+        url,
+        args.db_type,
+        args.db_instance,
+        args.native_args,
+    )
+    env = os.environ.copy()
+    env.update(shell_env)
+    try:
+        completed = subprocess.run(command, check=False, shell=False, env=env)  # nosec B603
+    except FileNotFoundError as exc:
+        executable = command[0]
+        _print_error(f"error: Native database shell '{executable}' was not found on PATH")
+        _print_hint(f"hint: Install '{executable}' and ensure it is available on PATH.")
+        return 1
+    except PermissionError as exc:
+        _print_error(f"error: Cannot execute native database shell '{command[0]}': {exc}")
+        return 1
+    return int(completed.returncode)
+
+
 def _infer_backend_from_url(url: str) -> tuple[str, str] | None:
     inferred_sql = AdapterRouter.infer_sql_instance_from_url(url)
-    if inferred_sql:
+    if inferred_sql in _SUPPORTED_BACKENDS["sql"]:
         return "sql", inferred_sql
     lowered = (url or "").lower()
     if lowered.startswith(("mongodb://", "mongodb+srv://")):
@@ -398,9 +533,25 @@ def _list_entities(db: UDOM, db_type: str) -> Any:
     raise QueryError("SHOW TABLES is currently supported for SQL and MongoDB shell sessions only")
 
 
-def _run_shell_command(db: UDOM, db_type: str, line: str) -> Any:
+def _limit_shell_find(line: str, max_rows: int) -> str:
+    if max_rows == 0 or not re.match(r"^FIND(?:\s|$)", line, flags=re.IGNORECASE):
+        return line
+    limit_match = re.search(r"\bLIMIT\s+(\d+)\b", line, flags=re.IGNORECASE)
+    if limit_match is None:
+        return f"{line} LIMIT {max_rows}"
+    requested = int(limit_match.group(1))
+    if requested <= max_rows:
+        return line
+    start, end = limit_match.span(1)
+    return f"{line[:start]}{max_rows}{line[end:]}"
+
+
+def _run_shell_command(db: UDOM, db_type: str, line: str, *, max_rows: int) -> Any:
+    if max_rows < 0:
+        raise QueryError("max_rows must be zero or a positive integer")
     normalized = _normalize_shell_line(line)
     upper = normalized.upper()
+    normalized = _limit_shell_find(normalized, max_rows)
     if upper == "SHOW TABLES":
         return _list_entities(db, db_type)
     if upper.startswith("SHOW SCHEMA "):
@@ -507,7 +658,7 @@ def _cmd_shell(args: argparse.Namespace) -> int:
                     continue
                 if line.lower() in {"exit", "quit"}:
                     break
-                result = _run_shell_command(db, args.db_type, line)
+                result = _run_shell_command(db, args.db_type, line, max_rows=args.max_rows)
                 print(_format_shell_result(line, result))
             except ConnectionError as exc:
                 _print_error(f"error: Cannot reach database - {exc}")
@@ -569,6 +720,15 @@ def _run_alembic_command(*, command: list[str], env: dict[str, str]) -> int:
     alembic_ini = migrations_dir / "alembic.ini"
     if not alembic_ini.exists():
         raise SystemExit("Alembic configuration not found at migrations/sql/alembic.ini")
+    # Alembic runs from the application directory so it can import the user's
+    # model module. Preserve DBDuck's package root for editable/source runs;
+    # installed distributions already have this location on site-packages.
+    env = dict(env)
+    package_root = str(Path(__file__).resolve().parents[2])
+    python_path = env.get("PYTHONPATH", "")
+    path_entries = [entry for entry in python_path.split(os.pathsep) if entry]
+    if package_root not in path_entries:
+        env["PYTHONPATH"] = os.pathsep.join([package_root, *path_entries])
     completed = subprocess.run(
         [sys.executable, "-m", "alembic", "-c", str(alembic_ini), *command],
         check=False,
@@ -664,6 +824,8 @@ def app(argv: list[str] | None = None) -> int:
             return _cmd_ping(args)
         if args.command == "shell":
             return _cmd_shell(args)
+        if args.command == "dbshell":
+            return _cmd_dbshell(args)
         if args.command == "inspect":
             return _cmd_inspect(args)
         if args.command == "makemigrations":

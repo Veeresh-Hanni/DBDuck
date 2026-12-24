@@ -17,3 +17,5 @@ dbduckdotorg/
 _build/
 .pytest-tmp/
 .perf-test-tmp/
+*.pytest*
+.pytest-review-*

@@ -10,8 +10,10 @@ from typing import Any
 
 from typing_extensions import Self
 
-from ..core.exceptions import QueryError
+from ..core.base_adapter import BaseAdapter
 from ..utils.logger import get_logger
+from .models.umodel import UModel
+from .query_builder import QueryBuilder
 from .udom import UDOM
 
 
@@ -83,7 +85,7 @@ class AsyncUDOM:
     async def execute(self, query: str, params: Mapping[str, Any] | None = None) -> Any:
         return await self._call(self._sync.execute, query, params)
 
-    async def uquery(self, uql: str) -> Any:
+    async def uquery(self, uql: str) -> str:
         return await self._call(self._sync.uquery, uql)
 
     async def uexecute(self, uql: str) -> Any:
@@ -101,25 +103,20 @@ class AsyncUDOM:
         where: Mapping[str, Any] | str | None = None,
         order_by: str | None = None,
         limit: int | None = None,
+        projection: list[str] | tuple[str, ...] | None = None,
     ) -> Any:
-        return await self._call(self._sync.find, entity, where=where, order_by=order_by, limit=limit)
+        return await self._call(self._sync.find, entity, where, order_by, limit, projection)
 
     async def find_page(
         self,
         entity: str,
+        *,
         page: int = 1,
         page_size: int = 20,
         where: Mapping[str, Any] | str | None = None,
         order_by: str | None = None,
     ) -> dict[str, Any]:
-        return await self._call(
-            self._sync.find_page,
-            entity,
-            page=page,
-            page_size=page_size,
-            where=where,
-            order_by=order_by,
-        )
+        return await self._call(self._sync.find_page, entity, page=page, page_size=page_size, where=where, order_by=order_by)
 
     async def update(self, entity: str, data: Mapping[str, Any], where: Mapping[str, Any] | str) -> Any:
         return await self._call(self._sync.update, entity, data, where)
@@ -237,10 +234,7 @@ class AsyncUDOM:
         to_id: Any,
         props: Mapping[str, Any] | None = None,
     ) -> Any:
-        adapter_method = getattr(self._sync.adapter, "create_relationship", None)
-        if adapter_method is None:
-            raise QueryError("Current adapter does not support create_relationship")
-        return await self._call(adapter_method, from_label, from_id, rel_type, to_label, to_id, props)
+        return await self._call(self._sync.create_relationship, from_label, from_id, rel_type, to_label, to_id, props)
 
     async def find_related(
         self,
@@ -250,34 +244,19 @@ class AsyncUDOM:
         direction: str = "out",
         target_label: str | None = None,
     ) -> Any:
-        adapter_method = getattr(self._sync.adapter, "find_related", None)
-        if adapter_method is None:
-            raise QueryError("Current adapter does not support find_related")
-        return await self._call(adapter_method, entity, id, rel_type, direction, target_label)
+        return await self._call(self._sync.find_related, entity, id, rel_type, direction, target_label)
 
     async def shortest_path(self, from_label: str, from_id: Any, to_label: str, to_id: Any) -> Any:
-        adapter_method = getattr(self._sync.adapter, "shortest_path", None)
-        if adapter_method is None:
-            raise QueryError("Current adapter does not support shortest_path")
-        return await self._call(adapter_method, from_label, from_id, to_label, to_id)
+        return await self._call(self._sync.shortest_path, from_label, from_id, to_label, to_id)
 
     async def create_collection(self, entity: str, vector_size: int, distance: str = "cosine") -> Any:
-        adapter_method = getattr(self._sync.adapter, "create_collection", None)
-        if adapter_method is None:
-            raise QueryError("Current adapter does not support create_collection")
-        return await self._call(adapter_method, entity, vector_size, distance)
+        return await self._call(self._sync.create_collection, entity, vector_size, distance)
 
     async def collection_info(self, entity: str) -> Any:
-        adapter_method = getattr(self._sync.adapter, "collection_info", None)
-        if adapter_method is None:
-            raise QueryError("Current adapter does not support collection_info")
-        return await self._call(adapter_method, entity)
+        return await self._call(self._sync.collection_info, entity)
 
     async def upsert_vector(self, entity: str, id: Any, vector: Any, metadata: Mapping[str, Any] | None = None) -> Any:
-        adapter_method = getattr(self._sync.adapter, "upsert_vector", None)
-        if adapter_method is None:
-            raise QueryError("Current adapter does not support upsert_vector")
-        return await self._call(adapter_method, entity, id, vector, metadata)
+        return await self._call(self._sync.upsert_vector, entity, id, vector, metadata)
 
     async def search_similar(
         self,
@@ -286,16 +265,54 @@ class AsyncUDOM:
         top_k: int = 10,
         filter: Mapping[str, Any] | None = None,
     ) -> Any:
-        adapter_method = getattr(self._sync.adapter, "search_similar", None)
-        if adapter_method is None:
-            raise QueryError("Current adapter does not support search_similar")
-        return await self._call(adapter_method, entity, vector, top_k, filter)
+        return await self._call(self._sync.search_similar, entity, vector, top_k, filter)
 
     async def delete_vector(self, entity: str, id: Any) -> Any:
-        adapter_method = getattr(self._sync.adapter, "delete_vector", None)
-        if adapter_method is None:
-            raise QueryError("Current adapter does not support delete_vector")
-        return await self._call(adapter_method, entity, id)
+        return await self._call(self._sync.delete_vector, entity, id)
+
+    def table(self, entity: str) -> AsyncQueryBuilder:
+        return AsyncQueryBuilder(self, self._sync.table(entity))
+
+    async def get_adapter(self) -> BaseAdapter:
+        return await self._call(self._sync.get_adapter)
+
+    async def usave(self, model: UModel) -> Any:
+        return await self._call(self._sync.usave, model)
+
+    async def ufind(self, model: UModel, where: Mapping[str, Any] | str | None = None) -> Any:
+        return await self._call(self._sync.ufind, model, where)
+
+    async def related(self, model: UModel, relation: Any) -> Any:
+        return await self._call(self._sync.related, model, relation)
+
+    async def many_related(self, model: UModel, relation: Any) -> list[Any]:
+        return await self._call(self._sync.many_related, model, relation)
+
+    async def udelete(self, model: UModel, where: Mapping[str, Any] | str) -> Any:
+        return await self._call(self._sync.udelete, model, where)
+
+    async def uupdate(self, model: UModel, data: Mapping[str, Any], where: Mapping[str, Any] | str) -> Any:
+        return await self._call(self._sync.uupdate, model, data, where)
+
+    async def uaggregate(
+        self,
+        model: UModel | type[UModel],
+        *,
+        group_by: str | list[str] | tuple[str, ...] | None = None,
+        metrics: Mapping[str, Any] | None = None,
+        where: Mapping[str, Any] | str | None = None,
+        having: Mapping[str, Any] | str | None = None,
+        order_by: str | None = None,
+        limit: int | None = None,
+        pipeline: list[Mapping[str, Any]] | None = None,
+    ) -> Any:
+        return await self._call(self._sync.uaggregate, model, group_by=group_by, metrics=metrics, where=where, having=having, order_by=order_by, limit=limit, pipeline=pipeline)
+
+    async def uensure_indexes(self, model_cls: type[UModel]) -> Any:
+        return await self._call(self._sync.uensure_indexes, model_cls)
+
+    async def migrate_models(self, *model_classes: type[UModel]) -> list[dict[str, Any]]:
+        return await self._call(self._sync.migrate_models, *model_classes)
 
     async def __aenter__(self) -> Self:
         return self
@@ -303,3 +320,177 @@ class AsyncUDOM:
     async def __aexit__(self, exc_type, exc, tb) -> None:
         await self.close()
 
+    
+
+
+class AsyncQueryBuilder:
+    """Build queries synchronously and execute them on the database worker."""
+
+    def __init__(self, db: AsyncUDOM, builder: QueryBuilder) -> None:
+        self._db = db
+        self._builder = builder
+
+    def where(self, conditions: Mapping[str, Any] | str | None = None, **kwargs: Any) -> AsyncQueryBuilder:
+        self._builder.where(conditions, **kwargs)
+        return self
+
+    def where_or(self, *condition_groups: Mapping[str, Any]) -> AsyncQueryBuilder:
+        self._builder.where_or(*condition_groups)
+        return self
+
+    def where_in(self, field: str, values: list[Any]) -> AsyncQueryBuilder:
+        self._builder.where_in(field, values)
+        return self
+
+    def where_not(self, field: Any = None, value: Any = None, **kwargs: Any) -> AsyncQueryBuilder:
+        self._builder.where_not(field, value, **kwargs)
+        return self
+
+    def where_gt(self, field: Any = None, value: Any = None, **kwargs: Any) -> AsyncQueryBuilder:
+        self._builder.where_gt(field, value, **kwargs)
+        return self
+
+    def where_gte(self, field: Any = None, value: Any = None, **kwargs: Any) -> AsyncQueryBuilder:
+        self._builder.where_gte(field, value, **kwargs)
+        return self
+
+    def where_lt(self, field: Any = None, value: Any = None, **kwargs: Any) -> AsyncQueryBuilder:
+        self._builder.where_lt(field, value, **kwargs)
+        return self
+
+    def where_lte(self, field: Any = None, value: Any = None, **kwargs: Any) -> AsyncQueryBuilder:
+        self._builder.where_lte(field, value, **kwargs)
+        return self
+
+    def where_like(self, field: Any = None, value: Any = None, **kwargs: Any) -> AsyncQueryBuilder:
+        self._builder.where_like(field, value, **kwargs)
+        return self
+
+    def where_null(self, *fields: str) -> AsyncQueryBuilder:
+        self._builder.where_null(*fields)
+        return self
+
+    def where_not_null(self, *fields: str) -> AsyncQueryBuilder:
+        self._builder.where_not_null(*fields)
+        return self
+
+    def select(self, *fields: str) -> AsyncQueryBuilder:
+        self._builder.select(*fields)
+        return self
+
+    def order(self, field: str, direction: str = "ASC") -> AsyncQueryBuilder:
+        self._builder.order(field, direction)
+        return self
+
+    def order_by(self, order_expr: str) -> AsyncQueryBuilder:
+        self._builder.order_by(order_expr)
+        return self
+
+    def limit(self, count: int) -> AsyncQueryBuilder:
+        self._builder.limit(count)
+        return self
+
+    def offset(self, count: int) -> AsyncQueryBuilder:
+        self._builder.offset(count)
+        return self
+
+    def page(self, page_num: int, page_size: int = 20) -> AsyncQueryBuilder:
+        self._builder.page(page_num, page_size)
+        return self
+
+    def group_by(self, *fields: str) -> AsyncQueryBuilder:
+        self._builder.group_by(*fields)
+        return self
+
+    def join(
+        self,
+        entity: str,
+        *,
+        on: Mapping[str, str] | tuple[str, str] | list[str],
+        join_type: str = "inner",
+    ) -> AsyncQueryBuilder:
+        self._builder.join(entity, on=on, join_type=join_type)
+        return self
+
+    def left_join(
+        self,
+        entity: str,
+        *,
+        on: Mapping[str, str] | tuple[str, str] | list[str],
+    ) -> AsyncQueryBuilder:
+        self._builder.left_join(entity, on=on)
+        return self
+
+    def having(self, conditions: Mapping[str, Any] | str) -> AsyncQueryBuilder:
+        self._builder.having(conditions)
+        return self
+
+    def metrics(self, **kwargs: Any) -> AsyncQueryBuilder:
+        self._builder.metrics(**kwargs)
+        return self
+
+    async def find(self) -> list[dict[str, Any]]:
+        return await self._db._call(self._builder.find)
+
+    async def first(self) -> dict[str, Any] | None:
+        return await self._db._call(self._builder.first)
+
+    async def count(self) -> int:
+        return await self._db._call(self._builder.count)
+
+    async def exists(self) -> bool:
+        return await self._db._call(self._builder.exists)
+
+    async def update(self, data: Mapping[str, Any]) -> Any:
+        return await self._db._call(self._builder.update, data)
+
+    async def delete(self) -> Any:
+        return await self._db._call(self._builder.delete)
+
+    async def create(self, data: Mapping[str, Any]) -> Any:
+        return await self._db._call(self._builder.create, data)
+
+    async def create_many(self, rows: list[Mapping[str, Any]]) -> Any:
+        return await self._db._call(self._builder.create_many, rows)
+
+    async def aggregate(
+        self,
+        *,
+        metrics: Mapping[str, Any] | None = None,
+        pipeline: list[Mapping[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        return await self._db._call(self._builder.aggregate, metrics=metrics, pipeline=pipeline)
+
+    async def find_page(self, page: int = 1, page_size: int = 20) -> dict[str, Any]:
+        return await self._db._call(self._builder.find_page, page, page_size)
+
+    async def search_similar(self, vector: list[float], top_k: int = 10) -> list[dict[str, Any]]:
+        return await self._db._call(self._builder.search_similar, vector, top_k)
+
+    async def upsert_vector(self, id: Any, vector: list[float], metadata: Mapping[str, Any] | None = None) -> Any:
+        return await self._db._call(self._builder.upsert_vector, id, vector, metadata)
+
+    async def find_related(
+        self,
+        id: Any,
+        rel_type: str,
+        direction: str = "out",
+        target_label: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return await self._db._call(self._builder.find_related, id, rel_type, direction, target_label)
+
+    async def create_relationship(
+        self,
+        from_id: Any,
+        rel_type: str,
+        to_label: str,
+        to_id: Any,
+        props: Mapping[str, Any] | None = None,
+    ) -> Any:
+        return await self._db._call(self._builder.create_relationship, from_id, rel_type, to_label, to_id, props)
+
+    def clone(self) -> AsyncQueryBuilder:
+        return AsyncQueryBuilder(self._db, self._builder.clone())
+
+    def to_dict(self) -> dict[str, Any]:
+        return self._builder.to_dict()

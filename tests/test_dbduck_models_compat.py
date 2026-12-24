@@ -305,10 +305,12 @@ def test_dbduck_models_many_related_many_to_many_uses_single_batched_query(tmp_p
 
     db_file = tmp_path / "dbduck_models_m2m_batched.db"
     db = UDOM(db_type="sql", db_instance="sqlite", url=f"sqlite:///{db_file.as_posix()}")
+    Customer.bind(db)
     Invoice.bind(db)
     Tag.bind(db)
     InvoiceTag.bind(db)
 
+    Customer(id=1, name="Asha").save()
     Invoice(id=200, customer_id=1, amount=999).save()
     for tag_id, name in ((10, "a"), (11, "b"), (12, "c")):
         Tag(id=tag_id, name=name).save()

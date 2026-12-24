@@ -7,13 +7,21 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import scoped_session, sessionmaker
 from typing_extensions import Self
 
 from ..utils.logger import get_logger, log_event
 from .exceptions import ConnectionError
+
+
+def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
+    cursor = dbapi_connection.cursor()
+    try:
+        cursor.execute("PRAGMA foreign_keys = ON")
+    finally:
+        cursor.close()
 
 
 @dataclass(frozen=True)
@@ -111,6 +119,8 @@ class ConnectionManager:
                         }
                     )
                 engine = create_engine(url, future=True, **kwargs)
+                if parsed.dialect == "sqlite":
+                    event.listen(engine, "connect", _enable_sqlite_foreign_keys)
                 if not isolated:
                     self._engines[url] = engine
                     self._engine_refcounts[url] = 1
@@ -143,6 +153,7 @@ class ConnectionManager:
 
     def dispose_engine(self, url: str, *, engine: Engine | None = None, isolated: bool = False) -> None:
         """Release one adapter's reference and dispose only the final user."""
+        url = self.normalize_url(url)
         if isolated:
             if engine is not None:
                 engine.dispose()

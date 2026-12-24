@@ -3,8 +3,143 @@
 from __future__ import annotations
 
 import builtins
+from pathlib import Path
 
-from DBDuck.cli.main import app
+from DBDuck.cli.main import _limit_shell_find, _native_shell_command, app
+
+
+def test_shell_find_is_bounded_by_default_and_respects_smaller_limit() -> None:
+    assert _limit_shell_find("FIND users WHERE active = true", 1000).endswith("LIMIT 1000")
+    assert _limit_shell_find("FIND users LIMIT 10", 1000) == "FIND users LIMIT 10"
+    assert _limit_shell_find("FIND users LIMIT 5000", 1000) == "FIND users LIMIT 1000"
+    assert _limit_shell_find("COUNT users", 1000) == "COUNT users"
+    assert _limit_shell_find("FIND users", 0) == "FIND users"
+
+
+def test_native_shell_command_builds_postgres_command_without_exposing_password() -> None:
+    command, env = _native_shell_command(
+        "postgresql+psycopg2://alice:secret@db.example:5432/app",
+        None,
+        None,
+        ["--", "--no-psqlrc"],
+    )
+
+    assert command == [
+        "psql",
+        "--host",
+        "db.example",
+        "--port",
+        "5432",
+        "--username",
+        "alice",
+        "--dbname",
+        "app",
+        "--no-psqlrc",
+    ]
+    assert env == {"PGPASSWORD": "secret"}
+
+
+def test_native_shell_command_builds_mysql_and_mongo_commands() -> None:
+    mysql_command, mysql_env = _native_shell_command(
+        "mysql+pymysql://root:p%40ss@localhost:3306/app",
+        None,
+        None,
+    )
+    mongo_command, mongo_env = _native_shell_command(
+        "mongodb://localhost:27017/app",
+        None,
+        None,
+    )
+
+    assert mysql_command == [
+        "mysql",
+        "--host",
+        "localhost",
+        "--port",
+        "3306",
+        "--user",
+        "root",
+        "app",
+    ]
+    assert mysql_env == {"MYSQL_PWD": "p@ss"}
+    assert mongo_command == ["mongosh", "mongodb://localhost:27017/app"]
+    assert mongo_env == {}
+
+
+def test_native_shell_command_accepts_windows_style_sqlite_url() -> None:
+    command, env = _native_shell_command(
+        r"sqlite:///C:\data\app.db",
+        None,
+        None,
+    )
+
+    assert command == ["sqlite3", str(Path(r"C:\data\app.db"))]
+    assert env == {}
+
+
+def test_dbshell_runs_native_command_with_database_url(monkeypatch, tmp_path) -> None:
+    captured: dict[str, object] = {}
+
+    class _Completed:
+        returncode = 0
+
+    def _fake_run(command, check=False, env=None, **kwargs):
+        captured["command"] = command
+        captured["env"] = env
+        return _Completed()
+
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        f"sqlite:///{(tmp_path / 'cli-shell.db').as_posix()}",
+    )
+    monkeypatch.setattr("DBDuck.cli.main.subprocess.run", _fake_run)
+
+    assert app(["dbshell", "--", "-header"]) == 0
+    command = captured["command"]
+    assert command[0] == "sqlite3"
+    assert Path(command[1]) == tmp_path / "cli-shell.db"
+    assert command[2] == "-header"
+    assert captured["env"]["DATABASE_URL"].endswith("cli-shell.db")
+
+
+def test_dbshell_prefers_dbduck_database_url(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class _Completed:
+        returncode = 0
+
+    def _fake_run(command, check=False, env=None, **kwargs):
+        captured["command"] = command
+        return _Completed()
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg2://wrong:pw@localhost:5432/wrong_db")
+    monkeypatch.setenv("DBDUCK_DATABASE_URL", "postgresql+psycopg2://right:pw@localhost:5433/right_db")
+    monkeypatch.setattr("DBDuck.cli.main.subprocess.run", _fake_run)
+
+    assert app(["dbshell"]) == 0
+    assert captured["command"] == [
+        "psql",
+        "--host",
+        "localhost",
+        "--port",
+        "5433",
+        "--username",
+        "right",
+        "--dbname",
+        "right_db",
+    ]
+
+
+def test_dbshell_errors_when_no_database_url_is_configured(monkeypatch, capsys) -> None:
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("DBDUCK_DATABASE_URL", raising=False)
+
+    try:
+        app(["dbshell"])
+    except SystemExit as exc:
+        assert str(exc) == "DATABASE_URL or DBDUCK_DATABASE_URL is required"
+    else:
+        raise AssertionError("dbshell should require an explicit database URL")
 
 
 def test_shell_prints_banner_and_prompt(monkeypatch, capsys, tmp_path) -> None:

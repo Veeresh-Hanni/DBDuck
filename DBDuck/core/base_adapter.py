@@ -35,6 +35,7 @@ class BaseAdapter(ABC):
         where: Mapping[str, Any] | str | None = None,
         order_by: str | None = None,
         limit: int | None = None,
+        projection: list[str] | tuple[str, ...] | None = None,
     ) -> Any:
         """Find records/documents from an entity."""
 

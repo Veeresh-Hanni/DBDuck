@@ -80,7 +80,7 @@ class Tag(UModel):
     class Meta:
         db_table = "tags"
 
-    id = Column(IntegerField, primary_key=True)
+    id = Column(IntegerField, primary_key=True, auto=True)
     name = Column(CharField, nullable=False, unique=True)
 
 
